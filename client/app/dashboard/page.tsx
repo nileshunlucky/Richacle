@@ -1724,7 +1724,7 @@ const handleClearMemory = async () => {
               exit={{ opacity: 0, y: 10 }}
               className="p-4  "
             >
-              <div className="relative mb-2 bg-[#0d0d0d] rounded-2xl  p-4 flex flex-col min-h-[140px] focus-within:border-white/20 transition-all">
+            <div className="relative mb-4 bg-[#0d0d0d] rounded-2xl p-3 flex flex-col focus-within:border-white/20 transition-all">
               
                 <div className="relative w-full">
   {/* Highlighted text layer — purely visual, sits behind the textarea */}
@@ -1743,11 +1743,9 @@ const handleClearMemory = async () => {
     {/* trailing space so caret has room to sit after last char */}
     {prompt.length === 0 && <span className="text-white/50">Ask Richacle</span>}
   </div>
-
-  {/* Actual textarea — text made transparent, only caret/selection visible */}
 <textarea
   ref={textareaRef}
-  rows={2}
+  rows={1}
   maxLength={500}
   value={prompt}
   onChange={(e) => setPrompt(e.target.value)}
@@ -1758,7 +1756,7 @@ const handleClearMemory = async () => {
     }
   }}
   placeholder=""
-  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white"
+  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
 />
 </div>
                 <div className="flex justify-between items-center mt-auto">

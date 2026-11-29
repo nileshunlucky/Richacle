@@ -1789,9 +1789,15 @@ const tradeData = {
 
           {/* RIGHT SIDE: 30% */}
          <div className={cn(
-  "flex-[3] flex flex-col bg-black min-w-[320px] max-w-[450px] min-h-0 overflow-hidden transition-all",
+  "flex-[2] flex flex-col bg-black min-w-[320px] max-w-[450px] min-h-0 overflow-hidden transition-all",
   !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
 )}>
+<div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
+
+<h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right"><Plus size={20}/></h1>
+
+
+</div>
             <div ref={chatScrollRef} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
   {messages.length === 0 && (
     <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
@@ -1888,7 +1894,7 @@ const tradeData = {
                   exit={{ opacity: 0, y: 10 }}
                   className="p-4 "
                 >
-                  <div className="relative mb-10 bg-[#0d0d0d] rounded-2xl  p-4 flex flex-col min-h-[140px] focus-within:border-white/20 transition-all">
+                 <div className="relative mb-4 bg-[#0d0d0d] rounded-2xl p-3 flex flex-col focus-within:border-white/20 transition-all">
 
                     <div className="relative w-full">
                       {/* Highlighted text layer — purely visual, sits behind the textarea */}
@@ -1908,9 +1914,9 @@ const tradeData = {
                       </div>
 
                       {/* Actual textarea — text transparent, only caret/selection visible */}
-                      <textarea
+                     <textarea
   ref={textareaRef}
-  rows={2}
+  rows={1}
   maxLength={500}
   value={prompt}
   onChange={(e) => setPrompt(e.target.value)}
@@ -1921,7 +1927,7 @@ const tradeData = {
     }
   }}
   placeholder=""
-  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white"
+  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
 />
                     </div>
                     <div className="flex justify-between items-center mt-auto">
