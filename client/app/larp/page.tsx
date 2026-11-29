@@ -200,22 +200,28 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
       wickUpColor: "#00E676", wickDownColor: "#FF1744", priceLineColor: "#FFFFFF",
     });
 
-    chartInstance.current = chart;
+        chartInstance.current = chart;
     seriesRef.current = candleSeries;
     setIsChartReady(true);
 
-    const handleResize = () => {
+    const ro = new ResizeObserver(() => {
       if (container.current && chartInstance.current) {
-        chartInstance.current.applyOptions({ width: container.current.clientWidth, height: container.current.clientHeight });
+        chartInstance.current.applyOptions({
+          width: container.current.clientWidth,
+          height: container.current.clientHeight,
+        });
       }
-    };
+    });
+    ro.observe(container.current);
 
-    window.addEventListener('resize', handleResize);
     return () => {
-      window.removeEventListener('resize', handleResize);
+      ro.disconnect();
       if (chartInstance.current) chartInstance.current.remove();
     };
   }, []);
+
+  // Effect 2: track badge Y-positions, independent of chart creation
+
 
   // Effect 2: track badge Y-positions, independent of chart creation
   useEffect(() => {
@@ -1112,7 +1118,7 @@ function VibeTradingUIContent() {
   const [isClosing, setIsClosing] = useState(false);
   const [isExecuted, setIsExecuted] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const [activeLines, setActiveLines] = useState<TradeLines | null>(null);
   const [showAgent, setShowAgent] = useState(false);
   const [currentPrice, setCurrentPrice] = useState<string | null>(null);
@@ -1156,21 +1162,53 @@ function VibeTradingUIContent() {
     toast("Settings saved");
   };
 
-  // Phone: force a 1280px-wide viewport so the laptop layout is shown at 16:9
-  useEffect(() => {
-    const phone = Math.min(window.screen.width, window.screen.height) < 768;
-    setIsPhone(phone);
-    if (!phone) return;
+  const [stage, setStage] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
-    document.body.style.background = "#000";
+// Phone: force a 1280px-wide layout and keep a 16:9 stage that fits in both orientations
+useEffect(() => {
+  const phone = Math.min(window.screen.width, window.screen.height) < 768;
+  setIsPhone(phone);
+  if (!phone) return;
+
+  document.documentElement.style.overflow = "hidden";
+  document.body.style.background = "#000";
+  document.body.style.overflow = "hidden";
+  document.body.style.overscrollBehavior = "none";
+
+  const setViewport = () => {
     let meta = document.querySelector('meta[name="viewport"]');
     if (!meta) {
       meta = document.createElement("meta");
       meta.setAttribute("name", "viewport");
       document.head.appendChild(meta);
     }
-    meta.setAttribute("content", "width=1280");
-  }, []);
+    meta.setAttribute("content", "width=1280, user-scalable=no");
+  };
+
+  const fit = () => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const w = Math.min(vw, (vh * 16) / 9);
+    setStage({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
+  };
+
+  const onChange = () => {
+    setViewport();
+    fit();
+    // browsers report the new size late after rotation, so re-fit
+    setTimeout(fit, 150);
+    setTimeout(fit, 500);
+  };
+
+  setViewport();
+  fit();
+  window.addEventListener("resize", onChange);
+  window.addEventListener("orientationchange", onChange);
+  return () => {
+    window.removeEventListener("resize", onChange);
+    window.removeEventListener("orientationchange", onChange);
+  };
+}, []);
 
   // DEMO: fake user, always verified, paper mode only
   const email = "demo@richacle.com";
@@ -1394,8 +1432,10 @@ const hi = Math.max(adverseLimit, favorableLimit);
   }, [prompt]);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isSearching]);
+  const el = chatScrollRef.current;
+  if (!el) return;
+  el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+}, [messages, isSearching, isTrading, isClosing]);
 
   // DEMO: fully scripted flow, no network calls
   const handleSend = async () => {
@@ -1518,14 +1558,20 @@ const tradeData = {
     handleReset();
   };
 
-  return (
+ return (
+  <div
+    className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden" : ""}
+  >
     <div
-      className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden p-25" : ""}
+      className="flex flex-col overflow-hidden"
+      style={
+        isPhone
+          ? stage.w
+            ? { width: stage.w, height: stage.h }
+            : { width: "100vw", height: "56.25vw" }
+          : { height: "100vh" }
+      }
     >
-      <div
-        className="flex flex-col"
-        style={isPhone ? { width: "100vw", height: "56.25vw" } : { height: "100vh" }}
-      >
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
           <h1 onClick={openEdit} className="text-xl text-white font-semibold theseason cursor-pointer">RICHACLE</h1>
 
@@ -1742,31 +1788,20 @@ const tradeData = {
           </div>
 
           {/* RIGHT SIDE: 30% */}
-          <div className={cn(
-            "flex-[3] flex flex-col bg-black min-w-[320px] max-w-[450px]  transition-all",
-            !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
-          )}>
-            <div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
-             
+         <div className={cn(
+  "flex-[3] flex flex-col bg-black min-w-[320px] max-w-[450px] min-h-0 overflow-hidden transition-all",
+  !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
+)}>
+            <div ref={chatScrollRef} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+  {messages.length === 0 && (
+    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+      <h1 className="text-3xl theseason pulse">RICHACLE</h1>
+    </div>
+  )}
 
-              <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right"><Plus size={20}/></h1>
 
-              <AnimatePresence>
-                {showJournal && (
-                  <Journal email={email} onClose={() => setShowJournal(false)} />
-                )}
-              </AnimatePresence>
-            </div>
 
-            {messages.length === 0 && (
-              <div className="w-full justify-center items-center flex h-full">
-                <h1 className="text-3xl theseason pulse">
-                  RICHACLE
-                </h1>
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+          
               <AnimatePresence>
                 {messages.map((msg, i) => (
                   <motion.div 
@@ -1842,7 +1877,7 @@ const tradeData = {
                   </motion.div>
                 )}
               </AnimatePresence>
-              <div ref={chatEndRef} />
+             
             </div>
 
             <AnimatePresence>
