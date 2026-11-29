@@ -11,7 +11,6 @@ import {
   Plus,
   LoaderCircle,
   X,
-  Pencil
 } from "lucide-react";
 import { toast } from "sonner";
 import Pricing from "@/components/Pricing";
@@ -1072,6 +1071,7 @@ const DEMO_TICKS_PER_CANDLE = 10;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const DEFAULT_CONFIG = {
+  side: "BUY",
   research:
     "Bitcoin is holding above its 15m EMA-50 with rising buy volume and a bullish RSI divergence. Funding is neutral and order-book depth shows strong bids just below price. Short-term momentum favors a quick push higher, so I'm setting up a scalp long with a tight stop under the latest swing low.",
   tpPct: "0.6",
@@ -1102,7 +1102,7 @@ function VibeTradingUIContent() {
   const [showBinance, setShowBinance] = useState(false);
   const [bnKey, setBnKey] = useState("");
   const [bnSecret, setBnSecret] = useState("");
-  const [balanceInput, setBalanceInput] = useState("17534.08");
+  const [balanceInput, setBalanceInput] = useState("2571.38");
   const searchParams = useSearchParams();
   const [forcedPrice, setForcedPrice] = useState<number | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -1281,14 +1281,16 @@ const insertMode = (mode: string) => {
     const greenCount = N_CANDLES - redCount;
 
     const g = (target - start) / (greenCount - RED_RATIO * redCount);
-    const floorPrice = l2.sl + (start - l2.sl) * 0.5;
-    const ceilPrice = target - g * 0.2;
+    const adverseLimit = l2.sl + (start - l2.sl) * 0.5;
+const favorableLimit = target - g * 0.2;
+const lo = Math.min(adverseLimit, favorableLimit);
+const hi = Math.max(adverseLimit, favorableLimit);
 
     const levels: number[] = [start];
     for (let k = 0; k < N_CANDLES; k++) {
       if (k === N_CANDLES - 1) { levels.push(target); break; }
       const step = redSet.has(k) ? -g * RED_RATIO : g;
-      levels.push(Math.min(ceilPrice, Math.max(floorPrice, levels[k] + step)));
+      levels.push(Math.min(hi, Math.max(lo, levels[k] + step)));
     }
 
     for (let k = 0; k < N_CANDLES; k++) {
@@ -1434,16 +1436,20 @@ const insertMode = (mode: string) => {
 
     const cfg = configRef.current;
     const price = parseFloat(currentPriceRef.current || "") || 67000;
-    const tradeData = {
-      symbol: "BTC/USDT",
-      side: "BUY",
-      leverage: Number(cfg.leverage),
-      amount: Number(cfg.amount),
-      entry_price: price,
-      take_profit: +(price * (1 + Number(cfg.tpPct) / 100)).toFixed(2),
-      stop_loss: +(price * (1 - Number(cfg.slPct) / 100)).toFixed(2),
-      confidence: Number(cfg.Confidence),
-    };
+    const isBuy = cfg.side === "BUY";
+const tpPct = Number(cfg.tpPct) / 100;
+const slPct = Number(cfg.slPct) / 100;
+
+const tradeData = {
+  symbol: "BTC/USDT",
+  side: cfg.side,
+  leverage: Number(cfg.leverage),
+  amount: Number(cfg.amount),
+  entry_price: price,
+  take_profit: +(price * (isBuy ? 1 + tpPct : 1 - tpPct)).toFixed(2),
+  stop_loss: +(price * (isBuy ? 1 - slPct : 1 + slPct)).toFixed(2),
+  confidence: Number(cfg.Confidence),
+};
 
     // predefined research message
     setMessages((prev) => [
@@ -1514,14 +1520,14 @@ const insertMode = (mode: string) => {
 
   return (
     <div
-      className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden" : ""}
+      className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden p-25" : ""}
     >
       <div
         className="flex flex-col"
         style={isPhone ? { width: "100vw", height: "56.25vw" } : { height: "100vh" }}
       >
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-          <h1 className="text-xl text-white font-semibold theseason">RICHACLE</h1>
+          <h1 onClick={openEdit} className="text-xl text-white font-semibold theseason cursor-pointer">RICHACLE</h1>
 
           <div className="flex items-center gap-3">
             <div className="flex items-center text-sm font-semibold text-white tabular-nums">
@@ -1629,6 +1635,35 @@ const insertMode = (mode: string) => {
                   </button>
                 </div>
 
+                {/* Side */}
+<div className="space-y-1.5">
+  <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Direction</label>
+  <div className="grid grid-cols-2 rounded-xl overflow-hidden font-bold text-sm">
+    <button
+      onClick={() => setDraft({ ...draft, side: "SELL" })}
+      className={cn(
+        "p-3 transition-all cursor-pointer",
+        draft.side === "SELL"
+          ? "bg-[#FF1744]/20 text-[#FF1744]"
+          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+      )}
+    >
+      SELL
+    </button>
+    <button
+      onClick={() => setDraft({ ...draft, side: "BUY" })}
+      className={cn(
+        "p-3 transition-all cursor-pointer",
+        draft.side === "BUY"
+          ? "bg-blue-500/20 text-blue-500"
+          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+      )}
+    >
+      BUY
+    </button>
+  </div>
+</div>
+
                 {/* Research message */}
                 <div className="space-y-1.5">
                   <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Research message</label>
@@ -1647,8 +1682,8 @@ const insertMode = (mode: string) => {
                     ["Confidence", "Confidence (%)"],
                     ["leverage", "Leverage (x)"],
                     ["amount", "Amount ($)"],
-                    ["tpPct", "Take profit (% above entry)"],
-                    ["slPct", "Stop loss (% below entry)"],
+                    ["tpPct", "Take profit (% from entry)"],
+                    ["slPct", "Stop loss (% from entry)"],
                   ] as [keyof DemoConfig, string][]).map(([key, label]) => (
                     <div key={key} className="space-y-1.5">
                       <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">{label}</label>
@@ -1712,14 +1747,7 @@ const insertMode = (mode: string) => {
             !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
           )}>
             <div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
-              <button
-                onClick={openEdit}
-                disabled={editLocked}
-                title={editLocked ? "Finish or close the current trade first" : "Edit trade settings"}
-                className="cursor-pointer fixed bottom-12 right-12 text-white/40 hover:text-white/70 transition-colors disabled:opacity-30 disabled:cursor-not-allowed z-50"
-              >
-                <Pencil size={18} />
-              </button>
+             
 
               <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right"><Plus size={20}/></h1>
 
