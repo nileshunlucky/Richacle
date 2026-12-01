@@ -57,7 +57,7 @@ async def get_live_price(symbol: str):
         print(f"CCXT Error fetching price for {symbol}: {e}")
         return None
 
-@router.post("/api/chat")
+@router.post("/api/ai")
 async def autocomplete(
     email: str = Form(...),
     prompt: str = Form(...),
