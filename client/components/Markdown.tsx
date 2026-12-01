@@ -32,7 +32,7 @@ const CodeBlock = ({ children }: { children?: React.ReactNode }) => {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre className="overflow-x-auto px-3 pb-3 text-[12px] leading-relaxed text-zinc-200">
+      <pre className="overflow-x-auto px-3 pb-3 text-[13px] leading-relaxed text-zinc-200">
         <code>{text}</code>
       </pre>
     </div>
@@ -40,14 +40,14 @@ const CodeBlock = ({ children }: { children?: React.ReactNode }) => {
 };
 
 const components: Components = {
-  h1: ({ children }) => <h1 className="mb-2 mt-4 text-lg font-semibold text-white">{children}</h1>,
-  h2: ({ children }) => <h2 className="mb-2 mt-4 text-base font-semibold text-white">{children}</h2>,
-  h3: ({ children }) => <h3 className="mb-1.5 mt-3 text-sm font-semibold text-white">{children}</h3>,
-  p: ({ children }) => <p className="mb-2 text-[13px] leading-relaxed">{children}</p>,
+  h1: ({ children }) => <h1 className="mb-2 mt-4 text-xl font-semibold text-white">{children}</h1>,
+  h2: ({ children }) => <h2 className="mb-2 mt-4 text-lg font-semibold text-white">{children}</h2>,
+  h3: ({ children }) => <h3 className="mb-1.5 mt-3 text-base font-semibold text-white">{children}</h3>,
+  p: ({ children }) => <p className="mb-2 text-[15px] leading-relaxed">{children}</p>,
   strong: ({ children }) => <strong className="font-semibold text-white">{children}</strong>,
   em: ({ children }) => <em className="italic">{children}</em>,
-  ul: ({ children }) => <ul className="mb-2 list-disc space-y-1 pl-5 text-[13px]">{children}</ul>,
-  ol: ({ children }) => <ol className="mb-2 list-decimal space-y-1 pl-5 text-[13px]">{children}</ol>,
+  ul: ({ children }) => <ul className="mb-2 list-disc space-y-1 pl-5 text-[15px]">{children}</ul>,
+  ol: ({ children }) => <ol className="mb-2 list-decimal space-y-1 pl-5 text-[15px]">{children}</ol>,
   li: ({ children }) => <li className="leading-relaxed">{children}</li>,
   blockquote: ({ children }) => (
     <blockquote className="mb-2 border-l-2 border-white/20 pl-3 text-white/60">{children}</blockquote>
@@ -65,7 +65,7 @@ const components: Components = {
   ),
   table: ({ children }) => (
     <div className="mb-3 overflow-x-auto rounded-lg bg-[#0d0d0d]">
-      <table className="w-full border-collapse text-left text-xs">{children}</table>
+      <table className="w-full border-collapse text-left text-base">{children}</table>
     </div>
   ),
   th: ({ children }) => (
@@ -78,7 +78,7 @@ const components: Components = {
   code: ({ className, children }) => {
     const isBlock = /language-/.test(className ?? "") || String(children).includes("\n");
     if (isBlock) return <code className={className}>{children}</code>;
-    return <code className="rounded bg-zinc-800 px-1 py-0.5 text-[12px] text-zinc-100">{children}</code>;
+    return <code className="rounded bg-zinc-800 px-1 py-0.5 text-[13px] text-zinc-100">{children}</code>;
   },
 };
 

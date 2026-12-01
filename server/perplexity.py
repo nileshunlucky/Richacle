@@ -123,7 +123,9 @@ intent must be exactly one of:
 - "research": needs fresh or real-time information: news, sentiment, market outlook, why a coin is moving, analysis or prediction of a coin/market, recent events, regulations.
 - "chat": greetings, general concepts, how-to, explanations answerable from general knowledge, help with the app.
 
-symbol: the coin the user means in BASE/USDT format, or null if no coin is clearly meant.
+symbol: the coin the user means, as its exact Binance USDT-M futures ticker in BASE/USDT format.
+Understand full names, nicknames and typos: "solana", "solna", "sol" -> "SOL/USDT"; "bitcoin", "bitcon" -> "BTC/USDT"; "pepe" -> "1000PEPE/USDT"; "shiba" -> "1000SHIB/USDT".
+Use null if no coin is clearly meant.
 Use earlier messages only to resolve follow-ups like "and ETH?"."""
 
 CHAT_SYSTEM = (
@@ -206,10 +208,11 @@ def sse(event: dict) -> str:
 def normalize_symbol(raw: Optional[str], fallback: str = "BTC/USDT") -> str:
     if not raw:
         return fallback
-    s = raw.strip().upper().replace("-", "/").replace("_", "/")
-    if "/" not in s:
-        s = s[:-4] + "/USDT" if s.endswith("USDT") and len(s) > 4 else f"{s}/USDT"
-    return s
+    s = raw.strip().upper().replace("-", "/").replace("_", "/").replace(" ", "")
+    base = s.split("/")[0]
+    if "/" not in s and s.endswith("USDT") and len(s) > 4:
+        base = s[:-4]
+    return f"{base}/USDT"
 
 
 def fmt_price(x: float) -> str:
@@ -401,14 +404,30 @@ async def classify(prompt: str, history: list[dict]) -> tuple[str, Optional[str]
         return "chat", None
 
 
+async def valid_symbol(raw: Optional[str]) -> Optional[str]:
+    """Return BASE/USDT only if it exists on Binance futures, else None."""
+    if not raw:
+        return None
+    sym = normalize_symbol(raw)
+    try:
+        if not exchange.markets:
+            await asyncio.wait_for(exchange.load_markets(), timeout=15)
+        return sym if f"{sym}:USDT" in exchange.markets else None
+    except Exception as e:
+        print(f"[markets] {e}")
+        return sym  # can't verify, trust the AI
+
+
 async def route(prompt: str, history: list[dict]) -> tuple[str, Optional[str]]:
     """Returns (intent, named_symbol). Slash command skips the classifier for intent."""
     if AGENT_CMD_RE.search(prompt) and not QUESTION_RE.search(prompt):
         named = None
-        if re.sub(AGENT_CMD_RE, "", prompt).strip():  # e.g. "/trade-agent SOL"
-            _, named = await classify(prompt, history)
+        if re.sub(AGENT_CMD_RE, "", prompt).strip():  # e.g. "/trade-agent solna"
+            _, raw = await classify(prompt, history)
+            named = await valid_symbol(raw)
         return "trade", named
-    return await classify(prompt, history)
+    intent, raw = await classify(prompt, history)
+    return intent, await valid_symbol(raw)
 
 
 # --------------------------------------------------------------------------

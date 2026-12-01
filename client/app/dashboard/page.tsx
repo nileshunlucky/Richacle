@@ -1366,7 +1366,7 @@ const handleClearMemory = async () => {
 
       {/* RIGHT SIDE: 30% (Exactly as you wanted it) */}
   <div className={cn(
-  "flex-[3] flex flex-col bg-black min-w-[320px] max-w-[450px]  transition-all",
+  "flex-[3] flex flex-col bg-black min-w-[360px] max-w-[520px]  transition-all",
   // Mobile logic: Cover screen if shown, hide if not
   !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
 )}>
@@ -1410,8 +1410,8 @@ const handleClearMemory = async () => {
   </div>
 ) : typeof msg.content === 'string' ? (
                   <div className={cn(
-                    "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
-                    msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
+                    "max-w-[90%] p-3 text-[15px] leading-relaxed rounded-lg",
+                    msg.role === "user" ? "bg-zinc-950 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
                   )}>
 {msg.content.split(/(\/trade-agent)/gi).map((part, i) =>
   /^\/trade-agent$/i.test(part) ? (
@@ -1482,15 +1482,15 @@ const handleClearMemory = async () => {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 10 }}
-              className="p-4  "
+              className="p-4"
             >
-            <div className="relative mb-4 bg-[#0d0d0d] rounded-2xl p-3 flex flex-col focus-within:border-white/20 transition-all">
+            <div className="relative bg-[#0d0d0d] rounded-2xl p-3 flex flex-col focus-within:border-white/20 transition-all">
               
                 <div className="relative w-full">
   {/* Highlighted text layer — purely visual, sits behind the textarea */}
   <div
     aria-hidden="true"
-    className="absolute inset-0 w-full text-[14px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
+    className="absolute inset-0 w-full text-[16px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
     style={{ fontFamily: "inherit", lineHeight: "inherit" }}
   >
 {prompt.split(/(\/trade-agent)/gi).map((part, i) =>
@@ -1516,7 +1516,7 @@ const handleClearMemory = async () => {
     }
   }}
   placeholder=""
-  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
+  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
 />
 </div>
                 <div className="flex justify-between items-center mt-auto">
