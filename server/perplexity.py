@@ -1,6 +1,36 @@
+"""
+chat_router.py (v2)
+===================
+Streaming chat router for Richacle.
+
+Credit costs (1 credit = ~Rs 0.10 of your API budget, 1000 credits = Rs 100):
+    chat / price -> 1     research -> 25     trade agent -> 50
+
+Cost safety:
+    - credits are charged BEFORE the request runs (atomic, never negative)
+    - web searches are hard-capped per request (max_tool_calls)
+    - output length is capped per request (max_output_tokens)
+    - credits are refunded if nothing was delivered
+
+SSE events (POST /api/chat):
+    {"type": "status", "stage": "scanning|searching|analysing|risk", "label": "..."}
+    {"type": "search", "query": "..."}
+    {"type": "source", "url": "...", "title": "...", "domain": "..."}
+    {"type": "token",  "text": "..."}
+    {"type": "trade",  "trade_data": {...}}
+    {"type": "error",  "message": "..."}
+    {"type": "done",   "intent": "...", "wants_to_trade": bool, "trade_data": {...}|null}
+
+Env:
+    OPENAI_API_KEY        required
+    OPENAI_MODEL_FAST     default gpt-4o-mini
+    OPENAI_MODEL_SEARCH   default gpt-4o-mini
+    OPENAI_MODEL_AGENT    default gpt-4o-mini  (gpt-4o costs ~4x more per agent run;
+                                                if you switch, raise CREDIT_COST["trade"] to ~200)
+"""
+
 import asyncio
 import json
-import math
 import os
 import re
 from typing import Any, AsyncIterator, Optional
@@ -22,9 +52,17 @@ openai_client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 MODEL_FAST = os.getenv("OPENAI_MODEL_FAST", "gpt-4o-mini")
 MODEL_SEARCH = os.getenv("OPENAI_MODEL_SEARCH", "gpt-4o-mini")
-MODEL_AGENT = os.getenv("OPENAI_MODEL_AGENT", "gpt-4o")
+MODEL_AGENT = os.getenv("OPENAI_MODEL_AGENT", "gpt-4o-mini")
 
-WEB_SEARCH_TOOL = {"type": "web_search_preview", "search_context_size": "medium"}
+# Standard web search tool ($10 / 1k calls). If your account rejects it, use
+# {"type": "web_search_preview"} instead.
+WEB_SEARCH_TOOL = {"type": "web_search"}
+
+# Credits per request type
+CREDIT_COST = {"chat": 1, "price": 1, "research": 25, "trade": 50}
+
+# Hard caps on web searches per request (this is what protects your Rs 100 limit)
+MAX_SEARCHES = {"research": 2, "trade": 3}
 
 # Public market-data client (no keys needed)
 exchange = ccxt.binance(
@@ -48,11 +86,10 @@ QUESTION_RE = re.compile(r"\b(what|who|explain|about|tell me)\b", re.IGNORECASE)
 STABLE_BASES = {"USDC", "BUSD", "FDUSD", "TUSD", "USDP", "DAI"}
 SCAN_SIZE = 8
 MAX_PROMPT_CHARS = 500
-HISTORY_LIMIT = 10          # messages stored
-HISTORY_CONTEXT = 6         # messages sent to the model
-HISTORY_CONTENT_CAP = 4000  # chars stored per message
+HISTORY_LIMIT = 10
+HISTORY_CONTEXT = 6
+HISTORY_CONTENT_CAP = 4000
 
-# Stop-loss distance (fraction of price) per timeframe
 DEFAULT_SL_PCT = {"1m": 0.003, "5m": 0.005, "15m": 0.008, "1h": 0.015, "4h": 0.03, "1d": 0.05}
 MAX_SL_PCT = {"1m": 0.008, "5m": 0.012, "15m": 0.02, "1h": 0.04, "4h": 0.07, "1d": 0.12}
 MIN_SL_PCT = 0.001
@@ -62,6 +99,12 @@ RISK_REWARD = 3.0
 # --------------------------------------------------------------------------
 # Prompts
 # --------------------------------------------------------------------------
+
+IDENTITY = (
+    "You are Richacle AI, built into the Richacle trading app. If asked which underlying "
+    "model powers you, say you run on OpenAI models. Never claim to be a different AI or "
+    "model than that. "
+)
 
 FORMAT_RULES = (
     "Formatting rules: reply in clean GitHub-flavoured Markdown. Use short paragraphs, "
@@ -84,14 +127,16 @@ symbol: the coin the user means in BASE/USDT format, or null if no coin is clear
 Use earlier messages only to resolve follow-ups like "and ETH?"."""
 
 CHAT_SYSTEM = (
-    "You are Richacle AI, a friendly crypto trading assistant.\n"
+    IDENTITY
+    + "A friendly crypto trading assistant.\n"
     "The user is viewing {symbol} on the {tf} timeframe{price_part}.\n"
     "Answer simply and accurately from general knowledge. If something needs live data you "
     "don't have, say so briefly. " + FORMAT_RULES
 )
 
 RESEARCH_SYSTEM = (
-    "You are Richacle AI, a real-time crypto research assistant. Use web search to get "
+    IDENTITY
+    + "You are a real-time crypto research assistant. Use web search to get "
     "current, reliable information (news, X/Reddit sentiment, on-chain/market data).\n"
     "The user is viewing {symbol} on the {tf} timeframe{price_part}.\n"
     "Structure: start with a 1-2 sentence direct answer, then the key findings as bullets. "
@@ -101,9 +146,10 @@ RESEARCH_SYSTEM = (
 )
 
 AGENT_SYSTEM = (
-    "You are Richacle Trade Agent, a professional crypto futures analyst. You MUST use web "
-    "search for current news and social sentiment (X/Twitter, Reddit, news) on the coin(s) "
-    "you evaluate.\n\n"
+    IDENTITY
+    + "You are the Richacle Trade Agent, a professional crypto futures analyst. You MUST use "
+    "web search for current news and social sentiment (X/Twitter, Reddit, news) on the coin "
+    "you pick.\n\n"
     "Timeframe: {tf}. Scale all targets to this timeframe's volatility.\n"
     "{market_block}\n"
     "Process: (1) scan the market data above and pick the single best setup, "
@@ -312,9 +358,7 @@ async def scan_market(named: Optional[str], default_symbol: str, tf: str) -> lis
 
 def market_block(analyses: list[dict], tf: str) -> str:
     if not analyses:
-        return (
-            "LIVE MARKET DATA: unavailable. Use web search for current price and levels."
-        )
+        return "LIVE MARKET DATA: unavailable. Use web search for current price and levels."
     lines = [
         f"LIVE MARKET DATA (Binance USDT-M futures, {tf} candles, real indicators):",
         "| Symbol | Price | 24h % | Trend | RSI14 | EMA20 | EMA50 | ATR14 | 50-bar High | 50-bar Low |",
@@ -331,7 +375,7 @@ def market_block(analyses: list[dict], tf: str) -> str:
 
 
 # --------------------------------------------------------------------------
-# Intent classification
+# Intent routing
 # --------------------------------------------------------------------------
 
 async def classify(prompt: str, history: list[dict]) -> tuple[str, Optional[str]]:
@@ -349,12 +393,22 @@ async def classify(prompt: str, history: list[dict]) -> tuple[str, Optional[str]
         )
         data = json.loads(r.choices[0].message.content)
         intent = data.get("intent")
-        if intent not in ("chat", "price", "research", "trade"):
+        if intent not in CREDIT_COST:
             intent = "chat"
         return intent, data.get("symbol")
     except Exception as e:
         print(f"[classify] {e}")
         return "chat", None
+
+
+async def route(prompt: str, history: list[dict]) -> tuple[str, Optional[str]]:
+    """Returns (intent, named_symbol). Slash command skips the classifier for intent."""
+    if AGENT_CMD_RE.search(prompt) and not QUESTION_RE.search(prompt):
+        named = None
+        if re.sub(AGENT_CMD_RE, "", prompt).strip():  # e.g. "/trade-agent SOL"
+            _, named = await classify(prompt, history)
+        return "trade", named
+    return await classify(prompt, history)
 
 
 # --------------------------------------------------------------------------
@@ -368,6 +422,7 @@ async def stream_model(
     messages: list[dict],
     web_search: bool,
     max_tokens: int,
+    max_searches: Optional[int] = None,
 ) -> AsyncIterator[dict]:
     kwargs: dict[str, Any] = dict(
         model=model,
@@ -378,6 +433,8 @@ async def stream_model(
     )
     if web_search:
         kwargs["tools"] = [WEB_SEARCH_TOOL]
+        if max_searches:
+            kwargs["max_tool_calls"] = max_searches
 
     stream = await openai_client.responses.create(**kwargs)
 
@@ -447,8 +504,7 @@ def build_trade(setup: TradeSetup, live: float, tf: str, atr: Optional[float]) -
     sl = live - risk if is_buy else live + risk
     tp = live + RISK_REWARD * risk if is_buy else live - RISK_REWARD * risk
 
-    # keep liquidation comfortably beyond the stop (~80% of margin)
-    max_lev = max(1, int(0.8 / (risk / live)))
+    max_lev = max(1, int(0.8 / (risk / live)))  # liquidation stays beyond the stop
     leverage = max(1, min(125, int(setup.leverage), max_lev))
 
     return {
@@ -469,6 +525,8 @@ def build_trade(setup: TradeSetup, live: float, tf: str, atr: Optional[float]) -
 
 async def run_chat(
     *,
+    intent: str,
+    named: Optional[str],
     prompt: str,
     history: list[dict],
     default_symbol: str,
@@ -478,21 +536,9 @@ async def run_chat(
     """Yields events. 'token' events carry the final assistant text."""
     price_part = f", live price {current_price}" if current_price else ""
     messages = [*history, {"role": "user", "content": prompt}]
-
-    # ---- 1. route ---------------------------------------------------------
-    if AGENT_CMD_RE.search(prompt) and not QUESTION_RE.search(prompt):
-        intent, named = "trade", None
-        named_from_text = None
-        # allow "/trade-agent SOL" style: classifier only for the coin
-        if re.sub(AGENT_CMD_RE, "", prompt).strip():
-            _, named_from_text = await classify(prompt, history)
-        named = named_from_text
-    else:
-        intent, named = await classify(prompt, history)
-
     named_symbol = normalize_symbol(named) if named else None
 
-    # ---- 2a. price: no LLM ----------------------------------------------
+    # ---- price: no LLM ----------------------------------------------------
     if intent == "price":
         sym = named_symbol or default_symbol
         if sym == default_symbol and current_price:
@@ -509,7 +555,7 @@ async def run_chat(
         yield {"type": "done", "intent": "price", "wants_to_trade": False, "trade_data": None}
         return
 
-    # ---- 2b. chat: cheap model, no search -----------------------------------
+    # ---- chat: cheap model, no search -------------------------------------
     if intent == "chat":
         async for ev in stream_model(
             model=MODEL_FAST,
@@ -522,7 +568,7 @@ async def run_chat(
         yield {"type": "done", "intent": "chat", "wants_to_trade": False, "trade_data": None}
         return
 
-    # ---- 2c. research: web search -------------------------------------------
+    # ---- research: web search ---------------------------------------------
     if intent == "research":
         yield {"type": "status", "stage": "searching", "label": "Researching"}
         sym = named_symbol or default_symbol
@@ -536,12 +582,13 @@ async def run_chat(
             messages=messages,
             web_search=True,
             max_tokens=1200,
+            max_searches=MAX_SEARCHES["research"],
         ):
             yield ev
         yield {"type": "done", "intent": "research", "wants_to_trade": False, "trade_data": None}
         return
 
-    # ---- 2d. trade agent ----------------------------------------------------
+    # ---- trade agent ------------------------------------------------------
     yield {"type": "status", "stage": "scanning", "label": "Scanning the market"}
     analyses = await scan_market(named_symbol, default_symbol, tf)
 
@@ -556,6 +603,7 @@ async def run_chat(
         messages=messages,
         web_search=True,
         max_tokens=1800,
+        max_searches=MAX_SEARCHES["trade"],
     ):
         if ev["type"] == "token":
             if not analysing_sent:
@@ -623,16 +671,21 @@ async def chat(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    # atomic credit reservation (no double-spend on parallel requests)
+    history = user.get("history", [])
+    context = sanitize_history(history)
+
+    # decide request type first, then charge the matching number of credits
+    intent, named = await route(prompt, context)
+    cost = CREDIT_COST[intent]
+
     reserved = await db(
         users_collection.find_one_and_update,
-        {"email": email, "credits": {"$gte": 1}},
-        {"$inc": {"credits": -1}},
+        {"email": email, "credits": {"$gte": cost}},
+        {"$inc": {"credits": -cost}},
     )
     if not reserved:
         raise HTTPException(status_code=403, detail="Credits exhausted")
 
-    history = user.get("history", [])
     default_symbol = normalize_symbol(symbol)
     tf = (timeframe or "15m").strip()
     try:
@@ -645,8 +698,10 @@ async def chat(
         failed = False
         try:
             async for ev in run_chat(
+                intent=intent,
+                named=named,
                 prompt=prompt,
-                history=sanitize_history(history),
+                history=context,
                 default_symbol=default_symbol,
                 tf=tf,
                 current_price=current_price,
@@ -655,7 +710,7 @@ async def chat(
                     text_parts.append(ev["text"])
                 yield sse(ev)
         except asyncio.CancelledError:
-            failed = not text_parts  # client left before any output
+            failed = not text_parts
             raise
         except Exception as e:
             failed = True
@@ -674,9 +729,8 @@ async def chat(
                     db(users_collection.update_one, {"email": email}, {"$set": {"history": new_history}})
                 )
             elif failed:
-                # nothing delivered -> give the credit back
                 await asyncio.shield(
-                    db(users_collection.update_one, {"email": email}, {"$inc": {"credits": 1}})
+                    db(users_collection.update_one, {"email": email}, {"$inc": {"credits": cost}})
                 )
 
     return StreamingResponse(

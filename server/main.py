@@ -86,7 +86,7 @@ def save_referral(email: str = Form(...)):
         "email": email,
         "name": name,
         "username": username,
-        "credits": 5,
+        "credits": 100,
     }
 
     users_collection.insert_one(user_data)
