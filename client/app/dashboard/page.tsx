@@ -1351,7 +1351,7 @@ const handleClearMemory = async () => {
   return (
     <>
        <Navbar   isVerified={isVerified}/>
-    <div className="flex h-[94vh] bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
+    <div className="flex h-[94vh] bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans">
 
       {/* LEFT SIDE: 70% */}
 <div className="flex-[7] flex flex-col min-w-0 relative">
@@ -1366,7 +1366,7 @@ const handleClearMemory = async () => {
 
       {/* RIGHT SIDE: 30% (Exactly as you wanted it) */}
   <div className={cn(
-  "flex-[3] flex flex-col bg-black min-w-[400px] max-w-[600px]  transition-all",
+  "flex-[3] flex flex-col bg-black min-w-[360px] max-w-[520px]  transition-all",
   // Mobile logic: Cover screen if shown, hide if not
   !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
 )}>
@@ -1516,7 +1516,7 @@ const handleClearMemory = async () => {
     }
   }}
   placeholder=""
-  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
+  className="select-text relative w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
 />
 </div>
                 <div className="flex justify-between items-center mt-auto">
