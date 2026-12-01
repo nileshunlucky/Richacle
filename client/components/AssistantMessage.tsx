@@ -36,8 +36,8 @@ const SourceChip = ({ source }: { source: ChatSource }) => (
     {/* eslint-disable-next-line @next/next/no-img-element */}
     <img src={favicon(source.domain)} alt="" width={14} height={14} className="rounded-sm" />
     <span className="min-w-0 leading-tight">
-      <span className="block truncate text-[12px] text-white/80">{source.title}</span>
-      <span className="block truncate text-[11px] text-white/40">{source.domain}</span>
+      <span className="block truncate text-[13px] text-white/80">{source.title}</span>
+      <span className="block truncate text-[13px] text-white/40">{source.domain}</span>
     </span>
   </a>
 );
@@ -70,7 +70,7 @@ const AssistantMessage = memo(function AssistantMessage({
       {hasProcess && !streaming && (
         <button
           onClick={() => setShowProcess((v) => !v)}
-          className="flex cursor-pointer items-center gap-1.5 text-[12px] text-white/40 hover:text-white/70"
+          className="flex cursor-pointer items-center gap-1.5 text-[13px] text-white/40 hover:text-white/70"
         >
           <span>
             {steps.length} step{steps.length === 1 ? "" : "s"}
@@ -84,7 +84,7 @@ const AssistantMessage = memo(function AssistantMessage({
         <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-2.5">
           <div className="space-y-1.5">
             {steps.map((s, i) => (
-              <div key={`${s.stage}-${i}`} className="flex items-center gap-2.5 text-[15px]">
+              <div key={`${s.stage}-${i}`} className="flex items-center gap-2.5 text-[16px]">
                 {s.done ? (
                   <Check size={13} className="text-white/60" />
                 ) : (
@@ -104,7 +104,7 @@ const AssistantMessage = memo(function AssistantMessage({
                   key={`${q}-${i}`}
                   initial={{ opacity: 0, scale: 0.85 }}
                   animate={{ opacity: 1, scale: 1 }}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-900 px-2.5 py-1 text-[12px] text-white/60"
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-zinc-900 px-2.5 py-1 text-[13px] text-white/60"
                 >
                   <Search size={11} className="shrink-0" />
                   <span className="truncate">{q}</span>
@@ -124,7 +124,7 @@ const AssistantMessage = memo(function AssistantMessage({
           {!showAllSources && sources.length > MAX_VISIBLE_SOURCES && (
             <button
               onClick={() => setShowAllSources(true)}
-              className="cursor-pointer rounded-lg bg-zinc-900 px-2.5 py-1.5 text-[12px] text-white/50 hover:text-white"
+              className="cursor-pointer rounded-lg bg-zinc-900 px-2.5 py-1.5 text-[13px] text-white/50 hover:text-white"
             >
               +{sources.length - MAX_VISIBLE_SOURCES} more
             </button>

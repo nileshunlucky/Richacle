@@ -1366,7 +1366,7 @@ const handleClearMemory = async () => {
 
       {/* RIGHT SIDE: 30% (Exactly as you wanted it) */}
   <div className={cn(
-  "flex-[3] flex flex-col bg-black min-w-[360px] max-w-[520px]  transition-all",
+  "flex-[3] flex flex-col bg-black min-w-[400px] max-w-[600px]  transition-all",
   // Mobile logic: Cover screen if shown, hide if not
   !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
 )}>
@@ -1410,7 +1410,7 @@ const handleClearMemory = async () => {
   </div>
 ) : typeof msg.content === 'string' ? (
                   <div className={cn(
-                    "max-w-[90%] p-3 text-[15px] leading-relaxed rounded-lg",
+                    "max-w-[90%] p-3 text-[16px] leading-7 rounded-lg",
                     msg.role === "user" ? "bg-zinc-950 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
                   )}>
 {msg.content.split(/(\/trade-agent)/gi).map((part, i) =>
