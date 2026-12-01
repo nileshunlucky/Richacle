@@ -28,6 +28,8 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { useSearchParams } from "next/navigation";
+import AssistantMessage from "@/components/AssistantMessage";
+import type { AgentStep, ChatSource } from "@/lib/chatStream";
 
 const cn = (...classes: (string | boolean | undefined | null)[]) => 
   classes.filter(Boolean).join(" ");
@@ -79,11 +81,19 @@ interface TradeParams {
   entry: number;
 }
 
+interface StreamState {
+  text: string;
+  steps: AgentStep[];
+  searches: string[];
+  sources: ChatSource[];
+  streaming: boolean;
+}
+
 interface Message {
   id?: string;
   role: "user" | "ai";
   content: string | React.ReactNode;
-  agentStage?: number; // 0-5, only for the Aladdinberg progress message
+  stream?: StreamState;
 }
 
 const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, symbol = "BTC/USDT", onIntervalChange, forcedPrice, onClose, canClose }: AdvancedChartProps) {
@@ -831,223 +841,7 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
   );
 });
 
-/* ───────────────────────── /trade-setup-agent UI ───────────────────────── */
 
-const SCAN_COINS = ["btc","eth","bnb","sol","xrp","doge","ada","avax","link","dot","ltc","trx"];
-const coinLogo = (s: string) => `https://assets.coincap.io/assets/icons/${s}@2x.png`;
-
-const SOURCES = [
-  { name: "X",           src: "https://cdn.simpleicons.org/x/ffffff" },
-  { name: "Reddit",      src: "https://cdn.simpleicons.org/reddit/FF4500" },
-  { name: "Google",      src: "https://cdn.simpleicons.org/google/ffffff" },
-  { name: "Binance",     src: "https://cdn.simpleicons.org/binance/F0B90B" },
-  { name: "TradingView", src: "https://cdn.simpleicons.org/tradingview/ffffff" },
-  { name: "CoinDesk",    src: "https://cdn.simpleicons.org/coindesk/ffffff" },
-  { name: "YouTube",     src: "https://cdn.simpleicons.org/youtube/FF0000" },
-  { name: "Telegram",    src: "https://cdn.simpleicons.org/telegram/26A5E4" },
-];
-
-const Logo = ({ src, label, size = 28 }: { src: string; label: string; size?: number }) => {
-  const [failed, setFailed] = useState(false);
-  if (failed) {
-    return (
-      <div
-        style={{ width: size, height: size }}
-        className="rounded-full bg-zinc-800 flex items-center justify-center text-[9px] font-semibold text-white/70 uppercase"
-      >
-        {label.slice(0, 3)}
-      </div>
-    );
-  }
-  return (
-    <img
-      src={src}
-      alt={label}
-      width={size}
-      height={size}
-      onError={() => setFailed(true)}
-      className="rounded-full object-contain"
-    />
-  );
-};
-
-const StepRow = ({ label, state }: { label: React.ReactNode; state: "active" | "done" }) => (
-  <div className="flex items-center gap-3">
-    <span className={state === "active" ? "text-white/60 pulse" : "text-white/80"}>{label}</span>
-  </div>
-);
-
-const Reveal = ({ children }: { children: React.ReactNode }) => (
-  <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="space-y-3">
-    {children}
-  </motion.div>
-);
-
-const AgentProgress = memo(function AgentProgress({ stage }: { stage: number }) {
-  const [sources, setSources] = useState<typeof SOURCES>([]);
-  const [shown, setShown] = useState<string[]>([]);
-
-  // stage 0: rolling coin logos
-  useEffect(() => {
-    if (stage !== 0) return;
-
-    const pick = (cur: string[]) => {
-      const pool = SCAN_COINS.filter(c => !cur.includes(c));
-      return pool[Math.floor(Math.random() * pool.length)];
-    };
-
-    setShown([pick([])]);
-    const t = setInterval(() => {
-      setShown(cur => [...cur, pick(cur)].slice(-5));
-    }, 600);
-
-    return () => clearInterval(t);
-  }, [stage]);
-
-  // stage 2: rolling source logos
-  useEffect(() => {
-    if (stage !== 2) return;
-
-    const pick = (cur: typeof SOURCES) => {
-      const pool = SOURCES.filter(s => !cur.some(c => c.name === s.name));
-      return pool[Math.floor(Math.random() * pool.length)];
-    };
-
-    setSources([pick([])]);
-    const t = setInterval(() => {
-      setSources(cur => [...cur, pick(cur)].slice(-5));
-    }, 600);
-
-    return () => clearInterval(t);
-  }, [stage]);
-
-  const st = (activeAt: number): "active" | "done" => (stage > activeAt ? "done" : "active");
-
-  return (
-    <div className="p-3.5 space-y-5 ">
-      {/* 1. Scan */}
-      <Reveal>
-        <StepRow
-          label={
-            <span className="inline-flex items-center gap-2">
-              {stage === 0 ? "Trenching" : "trenched"}
-
-              {stage === 0 && (
-                <span className="inline-flex items-center pl-1">
-                  <AnimatePresence initial={false} mode="popLayout">
-                    {shown.map((c, i) => (
-                      <motion.span
-                        key={c}
-                        layout
-                        initial={{ opacity: 0, x: 24, scale: 0.4, rotate: -35 }}
-                        animate={{ opacity: 1, x: 0, scale: 1, rotate: 0 }}
-                        exit={{ opacity: 0, x: -24, scale: 0.4 }}
-                        transition={{ type: "spring", stiffness: 300, damping: 22 }}
-                        className="relative -ml-2 first:ml-0"
-                        style={{ zIndex: i + 1 }}
-                      >
-                        <span className="block rounded-full">
-                          <Logo src={coinLogo(c)} label={c} size={23} />
-                        </span>
-                      </motion.span>
-                    ))}
-                  </AnimatePresence>
-                </span>
-              )}
-            </span>
-          }
-          state={st(0)}
-        />
-
-        {stage >= 1 && (
-          <motion.div
-            initial={{ opacity: 0, scale: 0.7 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="flex items-center gap-3 rounded-xl bg-zinc-900 px-3 py-2 w-fit"
-          >
-            <Logo src={coinLogo("btc")} label="btc" size={28} />
-            <div className="leading-tight">
-              <div className="text-white font-semibold">Bitcoin</div>
-              <div className="text-white/40 text-[11px]">BTC/USDT</div>
-            </div>
-          </motion.div>
-        )}
-      </Reveal>
-
-      {/* 2. Research */}
-      {stage >= 2 && (
-        <Reveal>
-          <StepRow
-            label={
-              <span className="inline-flex items-center gap-2">
-                {stage === 2 ? "Researching" : "Researched"}
-
-                {stage === 2 && (
-                  <span className="inline-flex items-center pl-1">
-                    <AnimatePresence initial={false} mode="popLayout">
-                      {sources.map((s, i) => (
-                        <motion.span
-                          key={s.name}
-                          layout
-                          initial={{ opacity: 0, x: 24, scale: 0.4, rotate: -35 }}
-                          animate={{ opacity: 1, x: 0, scale: 1, rotate: 0 }}
-                          exit={{ opacity: 0, x: -24, scale: 0.4 }}
-                          transition={{ type: "spring", stiffness: 300, damping: 22 }}
-                          className="relative -ml-2 first:ml-0"
-                          style={{ zIndex: i + 1 }}
-                        >
-                          <span className="block rounded-full bg-black p-1">
-                            <Logo src={s.src} label={s.name} size={17} />
-                          </span>
-                        </motion.span>
-                      ))}
-                    </AnimatePresence>
-                  </span>
-                )}
-              </span>
-            }
-            state={st(2)}
-          />
-
-          {stage >= 3 && (
-            <motion.div
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="flex items-center gap-2"
-            >
-              <span className="inline-flex items-center">
-                {SOURCES.slice(0, 5).map((s, i) => (
-                  <span
-                    key={s.name}
-                    className="relative -ml-2 first:ml-0 block rounded-full bg-zinc-900 p-1 ring-2 ring-black"
-                    style={{ zIndex: i + 1 }}
-                  >
-                    <Logo src={s.src} label={s.name} size={17} />
-                  </span>
-                ))}
-              </span>
-              <span className="text-[11px] text-white/40">{SOURCES.length} sources scanned</span>
-            </motion.div>
-          )}
-        </Reveal>
-      )}
-
-      {/* 3. Predict */}
-      {stage >= 3 && (
-        <Reveal>
-          <StepRow label={stage === 3 ? "Predicting & Analysing" : "Analysed"} state={st(3)} />
-        </Reveal>
-      )}
-
-      {/* 4. Risk */}
-      {stage >= 4 && (
-        <Reveal>
-          <StepRow label={stage === 4 ? "Risk Managing" : "Risk Managed"} state={st(4)} />
-        </Reveal>
-      )}
-    </div>
-  );
-});
 
 const AGENT_RE = /\/trade-setup-agent/i;
 
@@ -1075,6 +869,46 @@ const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; cla
 const DEMO_PROMPT = "/trade-setup-agent";
 const DEMO_TICKS_PER_CANDLE = 10;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const DEMO_SEARCHES = [
+  "BTC/USDT news today",
+  "Bitcoin funding rate and open interest",
+  "BTC sentiment on X and Reddit",
+];
+
+const DEMO_SOURCES: ChatSource[] = [
+  { url: "https://www.coindesk.com", title: "CoinDesk: Bitcoin news", domain: "coindesk.com" },
+  { url: "https://www.tradingview.com/symbols/BTCUSDT/", title: "BTCUSDT chart and ideas", domain: "tradingview.com" },
+  { url: "https://www.reddit.com/r/Bitcoin/", title: "r/Bitcoin community", domain: "reddit.com" },
+  { url: "https://www.binance.com/en/futures/BTCUSDT", title: "BTCUSDT perpetual contract", domain: "binance.com" },
+  { url: "https://x.com/search?q=%24BTC", title: "$BTC posts on X", domain: "x.com" },
+];
+
+// builds the markdown report from your Edit-settings values
+const buildDemoReport = (
+  cfg: DemoConfig,
+  t: { symbol: string; side: string; leverage: number; entry_price: number; take_profit: number; stop_loss: number }
+) => {
+  const thesis = cfg.research.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? cfg.research;
+  const rr = (Number(cfg.tpPct) / Number(cfg.slPct)).toFixed(1);
+  const n = (v: number) => v.toLocaleString("en-US");
+  return [
+    `## Setup: ${t.symbol} — ${t.side}`,
+    `> ${thesis}`,
+    "",
+    "### Research",
+    cfg.research,
+    "",
+    "### Risk management",
+    `- **Entry:** market, around ${n(t.entry_price)}`,
+    `- **Take profit:** ${n(t.take_profit)} (+${cfg.tpPct}%)`,
+    `- **Stop loss:** ${n(t.stop_loss)} (−${cfg.slPct}%)`,
+    `- **Leverage:** ${t.leverage}x`,
+    "",
+    `### Why ${t.side}`,
+    `Momentum favors a ${t.side === "BUY" ? "long" : "short"}, and the tight stop keeps risk small against a 1:${rr} reward.`,
+  ].join("\n");
+};
 
 const DEFAULT_CONFIG = {
   side: "BUY",
@@ -1434,78 +1268,93 @@ const hi = Math.max(adverseLimit, favorableLimit);
   useEffect(() => {
   const el = chatScrollRef.current;
   if (!el) return;
-  el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
 }, [messages, isSearching, isTrading, isClosing]);
 
-  // DEMO: fully scripted flow, no network calls
   const handleSend = async () => {
-    if (!prompt.trim() || loading) return;
-    demoCancelRef.current = false;
-    setForcedPrice(null);
+  if (!prompt.trim() || loading) return;
+  demoCancelRef.current = false;
+  setForcedPrice(null);
 
-    const currentPrompt = prompt;
-    const isAgent = AGENT_RE.test(currentPrompt);
-    const agentId = isAgent ? `agent-${Date.now()}` : null;
+  const currentPrompt = prompt;
+  const isAgent = AGENT_RE.test(currentPrompt);
+  const msgId = `ai-${Date.now()}`;
 
-    const setStage = (stage: number) =>
-      setMessages((prev) => prev.map((m) => (m.id === agentId ? { ...m, agentStage: stage } : m)));
+  setLoading(true);
+  setMessages((prev) => [
+    ...prev,
+    { role: "user", content: currentPrompt },
+    {
+      id: msgId,
+      role: "ai",
+      content: "",
+      stream: { text: "", steps: [], searches: [], sources: [], streaming: true },
+    },
+  ]);
+  setPrompt("");
 
-    setLoading(true);
-    setMessages((prev) => [...prev, { role: "user", content: currentPrompt }]);
-    setPrompt("");
+  const patch = (fn: (s: StreamState) => StreamState) =>
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId && m.stream ? { ...m, stream: fn(m.stream) } : m))
+    );
+  const addStep = (stage: string, label: string) =>
+    patch((s) => ({
+      ...s,
+      steps: [...s.steps.map((x) => ({ ...x, done: true })), { stage, label, done: false }],
+    }));
+  // sleep that aborts when the user starts a new chat
+  const wait = async (ms: number) => {
+    await sleep(ms);
+    if (demoCancelRef.current) throw new Error("cancelled");
+  };
 
+  const cfg = configRef.current;
+  const price = parseFloat(currentPriceRef.current || "") || 67000;
+  const isBuy = cfg.side === "BUY";
+  const tpPct = Number(cfg.tpPct) / 100;
+  const slPct = Number(cfg.slPct) / 100;
+
+  const tradeData = {
+    symbol: "BTC/USDT",
+    side: cfg.side,
+    leverage: Number(cfg.leverage),
+    amount: Number(cfg.amount),
+    entry_price: price,
+    take_profit: +(price * (isBuy ? 1 + tpPct : 1 - tpPct)).toFixed(2),
+    stop_loss: +(price * (isBuy ? 1 - slPct : 1 + slPct)).toFixed(2),
+    confidence: Number(cfg.Confidence),
+  };
+  const report = buildDemoReport(cfg, tradeData);
+
+  try {
     if (isAgent) {
-      // Aladdinberg: scanning -> bitcoin -> researching -> predicting -> risk managing
-      setMessages((prev) => [...prev, { id: agentId!, role: "ai", content: "", agentStage: 0 }]);
-      const waits = [2500, 1200, 3500, 4500, 4000];
-      for (let s = 0; s < waits.length; s++) {
-        await sleep(waits[s]);
-        if (s < 4) setStage(s + 1);
-      }
-      setStage(5); // all steps complete
-    } else {
-      // plain chat: fake researching + predicting
-      setIsSearching(true);
-      setTradeStatusText("Researching");
-      await sleep(3500);
-      setTradeStatusText("Predicting");
-      await sleep(3500);
-      setIsSearching(false);
-      setTradeStatusText(null);
+      addStep("scanning", "Scanning the market");
+      await wait(1800);
     }
 
-    const cfg = configRef.current;
-    const price = parseFloat(currentPriceRef.current || "") || 67000;
-    const isBuy = cfg.side === "BUY";
-const tpPct = Number(cfg.tpPct) / 100;
-const slPct = Number(cfg.slPct) / 100;
+    addStep("searching", "Researching");
+    for (const q of DEMO_SEARCHES) {
+      await wait(700);
+      patch((s) => ({ ...s, searches: [...s.searches, q] }));
+    }
+    for (const src of DEMO_SOURCES) {
+      await wait(450);
+      patch((s) => ({ ...s, sources: [...s.sources, src] }));
+    }
+    await wait(600);
 
-const tradeData = {
-  symbol: "BTC/USDT",
-  side: cfg.side,
-  leverage: Number(cfg.leverage),
-  amount: Number(cfg.amount),
-  entry_price: price,
-  take_profit: +(price * (isBuy ? 1 + tpPct : 1 - tpPct)).toFixed(2),
-  stop_loss: +(price * (isBuy ? 1 - slPct : 1 + slPct)).toFixed(2),
-  confidence: Number(cfg.Confidence),
-};
+    addStep("analysing", "Analysing");
+    const tokens = report.split(/(\s+)/);
+    for (let i = 0; i < tokens.length; i += 4) {
+      await wait(40);
+      const chunk = tokens.slice(i, i + 4).join("");
+      patch((s) => ({ ...s, text: s.text + chunk }));
+    }
 
-    // predefined research message
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "ai",
-        content: (
-          <div className="space-y-2 flex flex-col">
-            <div className="p-3.5 text-zinc-200 text-[13px] leading-relaxed whitespace-pre-line">
-              {cfg.research}
-            </div>
-          </div>
-        ),
-      },
-    ]);
-    await sleep(900);
+    addStep("risk", "Building trade setup");
+    await wait(1200);
+    patch((s) => ({ ...s, streaming: false, steps: s.steps.map((x) => ({ ...x, done: true })) }));
+    await wait(500);
 
     setLastResearch(tradeData);
     setIsRejected(false);
@@ -1528,12 +1377,12 @@ const tradeData = {
           role: "ai",
           content: (
             <div className="p-3.5 text-xl text-zinc-200 flex justify-between items-center w-full">
-              <h1 className="">Confidence {tradeData.confidence}%</h1>
-              <h1 className=" theseason">RICHACLE</h1>
+              <h1>Confidence {tradeData.confidence}%</h1>
+              <h1 className="theseason">RICHACLE</h1>
             </div>
           ),
         },
-        {  
+        {
           role: "ai",
           content: (
             <TradeWidget
@@ -1550,13 +1399,17 @@ const tradeData = {
       setActiveTradeWidgetIndex(next.length - 1);
       return next;
     });
+  } catch (e) {
+    if (!(e instanceof Error && e.message === "cancelled")) console.error(e);
+  } finally {
     setLoading(false);
-  };
+  }
+};
 
-  // "+" button = new chat (local only)
-  const handleClearMemory = () => {
-    handleReset();
-  };
+ const handleClearMemory = () => {
+  demoCancelRef.current = true;
+  handleReset();
+};
 
  return (
   <div
@@ -1816,11 +1669,17 @@ const tradeData = {
                     key={i} 
                     className={cn("flex flex-col gap-2", msg.role === "user" ? "items-end" : "items-start")}
                   >
-                    {msg.agentStage !== undefined ? (
-                      <div className="w-full">
-                        <AgentProgress stage={msg.agentStage} />
-                      </div>
-                    ) : typeof msg.content === 'string' ? (
+                    {msg.stream ? (
+  <div className="w-full">
+    <AssistantMessage
+      text={msg.stream.text}
+      steps={msg.stream.steps}
+      searches={msg.stream.searches}
+      sources={msg.stream.sources}
+      streaming={msg.stream.streaming}
+    />
+  </div>
+) : typeof msg.content === 'string' ? (
                       <div className={cn(
                         "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
                         msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
