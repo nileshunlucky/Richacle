@@ -11,6 +11,9 @@ import {
   Plus,
   LoaderCircle,
   X,
+  ChevronDown,
+  Search,
+  Check,
 } from "lucide-react";
 import { toast } from "sonner";
 import Pricing from "@/components/Pricing";
@@ -48,8 +51,10 @@ interface AdvancedChartProps {
   tradeLines: TradeLines | null;
   onPriceUpdate: (price: string) => void;
   symbol?: string;
+  onSymbolChange?: (s: string) => void;   // add
+  symbolLocked?: boolean;                  // add
   onIntervalChange?: (interval: string) => void;
-  forcedPrice?: number | null; // DEMO
+  forcedPrice?: number | null;
   onClose?: () => void;
   canClose?: boolean;
 }
@@ -96,7 +101,178 @@ interface Message {
   stream?: StreamState;
 }
 
-const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, symbol = "BTC/USDT", onIntervalChange, forcedPrice, onClose, canClose }: AdvancedChartProps) {
+const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; size?: number }) {
+  const [failed, setFailed] = useState(false);
+  const name = base.replace(/^(1000000|1000|1M)/, "").toLowerCase();
+
+  if (failed) {
+    return (
+      <div
+        style={{ width: size, height: size }}
+        className="rounded-full bg-white/10 text-white/70 text-[10px] font-bold flex items-center justify-center shrink-0"
+      >
+        {base.slice(0, 1)}
+      </div>
+    );
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={`https://assets.coincap.io/assets/icons/${name}@2x.png`}
+      alt={base}
+      width={size}
+      height={size}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="rounded-full shrink-0 bg-white/5"
+      style={{ width: size, height: size }}
+    />
+  );
+});
+
+interface CoinItem {
+  symbol: string;
+  base: string;
+  price: number;
+  change: number;
+  volume: number;
+}
+
+const SymbolPicker = memo(function SymbolPicker({
+  symbol,
+  onSelect,
+  disabled,
+}: {
+  symbol: string;
+  onSelect: (s: string) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [coins, setCoins] = useState<CoinItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setLoading(true);
+    fetch("https://fapi.binance.com/fapi/v1/ticker/24hr")
+      .then((r) => r.json())
+      .then((raw: any[]) => {
+        if (!alive) return;
+        const list = raw
+          .filter((t) => t.symbol.endsWith("USDT") && !t.symbol.includes("_"))
+          .map((t) => {
+            const base = t.symbol.slice(0, -4);
+            return {
+              symbol: `${base}/USDT`,
+              base,
+              price: parseFloat(t.lastPrice),
+              change: parseFloat(t.priceChangePercent),
+              volume: parseFloat(t.quoteVolume),
+            };
+          })
+          .sort((a, b) => b.volume - a.volume);
+        setCoins(list);
+      })
+      .catch(() => {})
+      .finally(() => alive && setLoading(false));
+
+    setTimeout(() => inputRef.current?.focus(), 50);
+    return () => { alive = false; };
+  }, [open]);
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toUpperCase();
+    const list = q ? coins.filter((c) => c.base.includes(q)) : coins;
+    return list.slice(0, 80);
+  }, [coins, query]);
+
+  const fmtPrice = (p: number) =>
+    p >= 1 ? p.toLocaleString("en-US", { maximumFractionDigits: 2 }) : p.toFixed(5);
+
+  return (
+    <div ref={wrapRef} className="relative pointer-events-auto">
+      <button
+        disabled={disabled}
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-2 font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <CoinLogo key={symbol} base={symbol.split("/")[0]} size={20} />
+        {symbol}
+        <ChevronDown size={14} className={cn("text-white/50 transition-transform", open && "rotate-180")} />
+      </button>
+
+      {open && (
+        <div className="absolute top-full left-0 mt-3 w-80 bg-[#0d0d0d]  rounded-2xl shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-3 ">
+            <Search size={14} className="text-white/40" />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search coin (BTC, ETH, SOL…)"
+              className="select-text flex-1 bg-transparent outline-none text-sm text-white placeholder:text-white/30"
+            />
+            {query && (
+              <X size={14} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
+            )}
+          </div>
+
+          <div className="max-h-80 overflow-y-auto custom-scrollbar p-1">
+            {loading && coins.length === 0 && (
+              <div className="p-4 text-center text-xs text-white/40">Loading…</div>
+            )}
+            {!loading && filtered.length === 0 && (
+              <div className="p-4 text-center text-xs text-white/40">No coin found</div>
+            )}
+            {filtered.map((c) => (
+              <button
+                key={c.symbol}
+                onClick={() => {
+                  onSelect(c.symbol);
+                  setOpen(false);
+                  setQuery("");
+                }}
+                className={cn(
+                  "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer",
+                  c.symbol === symbol && "bg-white/5"
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <CoinLogo key={c.base} base={c.base} />
+                  <div className="flex flex-col">
+                    <span className="text-sm font-semibold text-white">{c.base}</span>
+                    <span className="text-[10px] text-white/30">USDT Perp</span>
+                  </div>
+                </div>
+                <div className="flex flex-col items-end">
+                  <span className="text-sm text-white">{fmtPrice(c.price)}</span>
+                  <span className={cn("text-[11px] font-medium", c.change >= 0 ? "text-[#00E676]" : "text-[#FF1744]")}>
+                    {c.change >= 0 ? "+" : ""}{c.change.toFixed(2)}%
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, symbol = "BTC/USDT", onSymbolChange, symbolLocked, onIntervalChange, forcedPrice, onClose, canClose }: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
   const seriesRef = useRef<LightweightCharts.ISeriesApi<"Candlestick"> | null>(null);
   const tpFillRef = useRef<LightweightCharts.ISeriesApi<"Baseline"> | null>(null);
@@ -475,7 +651,11 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
   return (
     <div className="flex-1 w-full bg-black relative overflow-hidden flex flex-col"> 
       <div className="absolute top-4 left-4 z-20 flex items-center gap-3 gap-1 pointer-events-none bg-black p-2 rounded-xl">
-        <h2 className="font-semibold text-white ">{symbol}</h2>
+       <SymbolPicker
+  symbol={symbol}
+  onSelect={(s) => onSymbolChange?.(s)}
+  disabled={symbolLocked}
+/>
 
         <div className="pointer-events-auto">
           <Select value={interval} onValueChange={setInterval}>
@@ -841,9 +1021,157 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
   );
 });
 
+interface ModelItem {
+  id: string;
+  name: string;
+  provider: string;
+  tag?: string;
+}
 
+const MODELS: ModelItem[] = [
+  { id: "auto", name: "Auto", provider: "Richacle", tag: "Suggested" },
 
-const AGENT_RE = /\/trade-setup-agent/i;
+  // Anthropic
+  { id: "claude-fable-5.2", name: "Claude Fable 5.2", provider: "Anthropic" },
+  { id: "claude-opus-5.5", name: "Claude Opus 5.5", provider: "Anthropic" },
+  { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", provider: "Anthropic" },
+  { id: "claude-haiku-5.5", name: "Claude Haiku 5.5", provider: "Anthropic" },
+
+  // OpenAI
+  { id: "gpt-6.2-astra-pro", name: "GPT-6.2 Astra Pro", provider: "OpenAI", tag: "New" },
+  { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "OpenAI", tag: "New" },
+  { id: "gpt-6.2-sol-pro", name: "GPT-6.2 Sol Pro", provider: "OpenAI", tag: "New" },
+  { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "OpenAI", tag: "New" },
+
+  // Google
+  { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "Google", tag: "New" },
+  { id: "gemini-4-carbon", name: "Gemini 4 Carbon", provider: "Google" },
+  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "Google" },
+  { id: "gemini-4-argon", name: "Gemini 4 Argon", provider: "Google" },
+
+  // xAI
+  { id: "grok-4.7", name: "Grok 4.7", provider: "xAI" },
+  { id: "grok-4.6", name: "Grok 4.6", provider: "xAI" },
+
+  // Other labs
+  { id: "deepseek-v4-pro-0813", name: "DeepSeek V4 Pro", provider: "DeepSeek" },
+  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", provider: "DeepSeek" },
+  { id: "qwen4-max", name: "Qwen4 Max", provider: "Alibaba", tag: "New" },
+  { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", provider: "Moonshot" },
+  { id: "glm-5.3", name: "GLM 5.3", provider: "Z.ai" },
+  { id: "mistral-large-4-0", name: "Mistral Large 4", provider: "Mistral" },
+];
+
+const ModelPicker = memo(function ModelPicker({
+  value,
+  onSelect,
+  isVerified,
+  onLocked,
+}: {
+  value: string;
+  onSelect: (id: string) => void;
+  isVerified: boolean;
+  onLocked: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const current = MODELS.find((m) => m.id === value) ?? MODELS[0];
+
+  useEffect(() => {
+    if (open) setTimeout(() => inputRef.current?.focus(), 50);
+  }, [open]);
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return MODELS;
+    return MODELS.filter(
+      (m) => m.name.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
+    );
+  }, [query]);
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="flex items-center gap-1 p-2 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer"
+      >
+        {current.name}
+        <ChevronDown size={12} className={cn("transition-transform", open && "rotate-180")} />
+      </button>
+
+      {open && (
+        <div className="absolute bottom-full left-0 mb-2 w-64 z-50 rounded-2xl bg-[#1c1c1e]/50 backdrop-blur-xl shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-2.5 m-2 rounded-xl bg-white/5">
+            <Search size={13} className="text-white/40" />
+            <input
+              ref={inputRef}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search models"
+              className="select-text flex-1 bg-transparent outline-none text-[13px] text-white placeholder:text-white/30"
+            />
+            {query && (
+              <X size={13} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
+            )}
+          </div>
+
+          <div className="max-h-72 overflow-y-auto custom-scrollbar px-1.5 pb-1.5">
+            {filtered.length === 0 && (
+              <div className="p-4 text-center text-xs text-white/40">No model found</div>
+            )}
+            {filtered.map((m) => {
+              const locked = m.id !== "auto" && !isVerified;
+              const selected = m.id === value;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => {
+                    if (locked) {
+                      setOpen(false);
+                      onLocked();
+                      return;
+                    }
+                    onSelect(m.id);
+                    setOpen(false);
+                    setQuery("");
+                  }}
+                  className={cn(
+                    "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer",
+                    selected && "bg-white/5"
+                  )}
+                >
+                  <div className={cn("flex flex-col", locked && "opacity-40")}>
+                    <span className="flex items-center gap-2 text-[13px] font-semibold text-white">
+                      {m.name}
+                      {m.tag && <span className="text-[10px] font-medium text-white/40">{m.tag}</span>}
+                    </span>
+                    <span className="text-[10px] text-white/30">{m.provider}</span>
+                  </div>
+                  {locked ? (
+                    <SolidLock size={13} className="text-white/50" />
+                  ) : selected ? (
+                    <Check size={15} className="text-white" />
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
   <svg
@@ -1062,16 +1390,7 @@ const insertMode = (mode: string) => {
   textareaRef.current?.focus();
 };
 
-  const models = [
-    { id: "auto", name: "Auto", tag: "Suggested" },
-    { id: "claude-fable-5.2", name: "Claude Fable 5.2" },
-    { id: "claude-opus-5.5", name: "Claude Opus 5.5" },
-    { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5" },
-    { id: "gpt-6.2-astra", name: "GPT-6.2 Astra" },
-    { id: "gemini-4-carbon", name: "Gemini 4 Carbon" },
-    { id: "grok-4.6", name: "Grok 4.6" },
-    { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
-  ];
+
 
   const handleResetPaperBalance = () => setPaperBalance(10000);
 
@@ -1315,7 +1634,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
   const slPct = Number(cfg.slPct) / 100;
 
   const tradeData = {
-    symbol: "BTC/USDT",
+  symbol: activeSymbol,
     side: cfg.side,
     leverage: Number(cfg.leverage),
     amount: Number(cfg.amount),
@@ -1629,15 +1948,20 @@ const hi = Math.max(adverseLimit, favorableLimit);
 
           {/* LEFT SIDE: 70% */}
           <div className="flex-[7] flex flex-col min-w-0 relative">
-            <AdvancedChart
-              symbol={activeSymbol}
-              tradeLines={activeLines}
-              onPriceUpdate={setCurrentPrice}
-              onIntervalChange={setActiveTimeframe}
-              forcedPrice={forcedPrice}
-              onClose={() => handleCloseOrder(activeSymbol)}
-              canClose={isExecuted && !isClosing}
-            />
+           <AdvancedChart
+  symbol={activeSymbol}
+  tradeLines={activeLines}
+  onPriceUpdate={setCurrentPrice}
+  onIntervalChange={setActiveTimeframe}
+  forcedPrice={forcedPrice}
+  onClose={() => handleCloseOrder(activeSymbol)}
+  canClose={isExecuted && !isClosing}
+  onSymbolChange={(s) => {
+    setCurrentPrice(null);
+    setActiveSymbol(s);
+  }}
+  symbolLocked={isExecuted || isWidgetActive}
+/>
           </div>
 
           {/* RIGHT SIDE: 30% */}
@@ -1812,50 +2136,15 @@ const hi = Math.max(adverseLimit, favorableLimit);
                           )}
                         </div>
 
-                        <Select 
-                          value={selectedModel} 
-                          onValueChange={(val) => {
-                            const model = models.find(m => m.id === val);
-                            if (model?.id !== "auto" && !isVerified) {
-                              toast("Upgrade your plan to unlock Top models.");
-                              setShowPricing(true);
-                              return; 
-                            }
-                            setSelectedModel(val);
-                          }}
-                        >
-                          <SelectTrigger className="border-none bg-transparent p-2 focus:ring-0 focus:ring-offset-0 gap-1 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer outline-none">
-                            <SelectValue />
-                          </SelectTrigger>
-
-                          <SelectContent side="top" sideOffset={3} align="start" position="popper" className="text-white border-0">
-                            {models.map((model) => {
-                              const locked = model.id !== "auto" && !isVerified;
-                              return (
-                                <SelectItem 
-                                  key={model.id} 
-                                  value={model.id}
-                                  className={cn(
-                                    "text-[11px] font-semibold focus:text-white transition-colors cursor-pointer",
-                                    locked && "opacity-40 " 
-                                  )}
-                                >
-                                  <span className="flex items-center gap-2 justify-between">
-                                    <span className="flex items-center gap-2">
-                                      {model.name}
-                                      {model.tag && (
-                                        <span className="text-neutral-500 text-xs">
-                                          Suggested
-                                        </span>
-                                      )}
-                                    </span>
-                                    {locked && <SolidLock size={14} />}
-                                  </span>
-                                </SelectItem>
-                              );
-                            })}
-                          </SelectContent>
-                        </Select>
+                        <ModelPicker
+  value={selectedModel}
+  onSelect={setSelectedModel}
+  isVerified={isVerified}
+  onLocked={() => {
+    toast("Upgrade your plan to unlock Top models.");
+    setShowPricing(true);
+  }}
+/>
 
                       </div>
                       <button 
