@@ -1173,6 +1173,8 @@ const ModelPicker = memo(function ModelPicker({
   );
 });
 
+const AGENT_RE = /\/trade-setup-agent/i;
+
 const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
   <svg
     width={size}
