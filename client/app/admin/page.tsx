@@ -142,7 +142,7 @@ function Detail({ user }: { user: AdminUser }) {
   )
 
   return (
-    <div className="bg-zinc-950 px-4 py-5 sm:px-6 rounded-lg">
+    <div className="bg-zinc-900 px-4 py-5 sm:px-6 rounded-lg">
       <dl className="grid grid-cols-1 gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
         {profile.map(([k, v]) => (
           <div key={k} className="flex justify-between gap-4 sm:justify-start">
@@ -219,9 +219,10 @@ export default function AdminPage() {
     load()
   }, [])
 
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return users.filter((u) => {
+ const visible = useMemo(() => {
+  const q = query.trim().toLowerCase()
+  return users
+    .filter((u) => {
       if (filter === "active" && !u.active) return false
       if (filter === "inactive" && u.active) return false
       if (!q) return true
@@ -232,7 +233,8 @@ export default function AdminPage() {
         u.plan.toLowerCase().includes(q)
       )
     })
-  }, [users, query, filter])
+    .reverse()
+}, [users, query, filter])
 
   const activeCount = users.filter((u) => u.active).length
 
