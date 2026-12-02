@@ -210,7 +210,9 @@ const SymbolPicker = memo(function SymbolPicker({
       .catch(() => {})
       .finally(() => alive && setLoading(false));
 
-    setTimeout(() => inputRef.current?.focus(), 50);
+   if (window.matchMedia("(min-width: 768px)").matches) {
+  setTimeout(() => inputRef.current?.focus(), 50);
+}
     return () => { alive = false; };
   }, [open]);
 
@@ -240,29 +242,29 @@ const SymbolPicker = memo(function SymbolPicker({
   className="flex items-center gap-2 font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 >
   <CoinLogo key={symbol} base={symbol.split("/")[0]} size={20} />
-  {symbol}
+{symbol}
   <ChevronDown size={14} className={cn("text-white/50 transition-transform", open && "rotate-180")} />
 </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-3 w-80 bg-[#0d0d0d]  rounded-2xl shadow-2xl overflow-hidden">
-          {/* Search */}
-          <div className="flex items-center gap-2 px-3 py-3 ">
-            <Search size={14} className="text-white/40" />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search coin (BTC, ETH, SOL…)"
-              className="flex-1 bg-transparent outline-none text-sm text-white placeholder:text-white/30"
-            />
-            {query && (
-              <X size={14} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
-            )}
-          </div>
+       <div className="absolute top-full left-0 mt-2 w-64 bg-[#0d0d0d] rounded-xl shadow-2xl overflow-hidden">
+  {/* Search */}
+  <div className="flex items-center gap-2 px-3 py-4">
+    <Search size={15} className="text-white/40" />
+    <input
+      ref={inputRef}
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+      placeholder="Search coin"
+      className="flex-1 bg-transparent outline-none  text-white placeholder:text-white/30"
+    />
+    {query && (
+      <X size={12} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
+    )}
+  </div>
 
-          {/* List */}
-          <div className="max-h-80 overflow-y-auto custom-scrollbar p-1 ">
+  {/* List */}
+  <div className="max-h-60 overflow-y-auto custom-scrollbar p-1">
             {loading && coins.length === 0 && (
               <div className="p-4 text-center text-xs text-white/40">Loading…</div>
             )}
@@ -1063,10 +1065,11 @@ const ModelPicker = memo(function ModelPicker({
 
   const current = MODELS.find((m) => m.id === value) ?? MODELS[0];
 
-  // focus the search when opened
   useEffect(() => {
-    if (open) setTimeout(() => inputRef.current?.focus(), 50);
-  }, [open]);
+  if (open && window.matchMedia("(min-width: 768px)").matches) {
+    setTimeout(() => inputRef.current?.focus(), 50);
+  }
+}, [open]);
 
   // close on outside click
   useEffect(() => {
@@ -1096,24 +1099,24 @@ const ModelPicker = memo(function ModelPicker({
       </button>
 
       {open && (
-        <div className="absolute bottom-full left-0 mb-2 w-72 z-50 rounded-2xl bg-[#1c1c1e]/50 backdrop-blur-xl shadow-2xl overflow-hidden">
-          {/* Search */}
-          <div className="flex items-center gap-2 px-3 py-2.5 m-2 rounded-xl bg-white/5">
-            <Search size={13} className="text-white/40" />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search models"
-              className="flex-1 bg-transparent outline-none text-[13px] text-white placeholder:text-white/30"
-            />
-            {query && (
-              <X size={13} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
-            )}
-          </div>
+        <div className="absolute bottom-full left-0 mb-2 w-64 z-50 rounded-2xl bg-[#1c1c1e]/50 backdrop-blur-xl shadow-2xl overflow-hidden">
+  {/* Search */}
+  <div className="flex items-center gap-2 px-3 py-2 m-1.5 rounded-xl bg-white/5">
+    <Search size={13} className="text-white/40" />
+    <input
+      ref={inputRef}
+      value={query}
+      onChange={(e) => setQuery(e.target.value)}
+      placeholder="Search models"
+      className="flex-1 bg-transparent outline-none  text-white placeholder:text-white/30"
+    />
+    {query && (
+      <X size={13} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
+    )}
+  </div>
 
-          {/* List */}
-          <div className="max-h-72 overflow-y-auto custom-scrollbar px-1.5 pb-1.5">
+  {/* List */}
+  <div className="max-h-64 overflow-y-auto custom-scrollbar px-1.5 pb-1.5">
             {filtered.length === 0 && (
               <div className="p-4 text-center text-xs text-white/40">No model found</div>
             )}
@@ -1133,24 +1136,24 @@ const ModelPicker = memo(function ModelPicker({
                     setOpen(false);
                     setQuery("");
                   }}
-                  className={cn(
-                    "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer ",
-                    selected && "bg-white/5"
-                  )}
-                >
-                  <div className={cn("flex flex-col", locked && "opacity-40")}>
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-white">
-                      {m.name}
-                      {m.tag && <span className="text-[10px] font-medium text-white/40">{m.tag}</span>}
-                    </span>
-                    <span className="text-[10px] text-white/30">{m.provider}</span>
-                  </div>
-                  {locked ? (
-                    <SolidLock size={13} className="text-white/50" />
-                  ) : selected ? (
-                    <Check size={15} className="text-white" />
-                  ) : null}
-                </button>
+                 className={cn(
+  "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer",
+  selected && "bg-white/5"
+)}
+>
+  <div className={cn("flex flex-col leading-snug", locked && "opacity-40")}>
+    <span className="flex items-center gap-2 text-[13px] font-semibold text-white">
+      {m.name}
+      {m.tag && <span className="text-[10px] font-medium text-white/40">{m.tag}</span>}
+    </span>
+    <span className="text-[10px] text-white/30">{m.provider}</span>
+  </div>
+  {locked ? (
+    <SolidLock size={13} className="text-white/50" />
+  ) : selected ? (
+    <Check size={14} className="text-white" />
+  ) : null}
+</button>
               );
             })}
           </div>
@@ -1855,7 +1858,7 @@ const handleClearMemory = async () => {
     }
   }}
   placeholder=""
-  className="select-text relative w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
+  className="select-text relative block w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] leading-6 min-h-[24px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
 />
 </div>
                 <div className="flex justify-between items-center mt-auto">
