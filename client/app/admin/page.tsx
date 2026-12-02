@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useEffect, useMemo, useState } from "react"
-import { Search, X, Loader2, ChevronDown } from "lucide-react"
+import { Search, X, Loader2, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react"
 
 const API_URL = "https://richacle.onrender.com/users-full"
 
@@ -14,6 +14,7 @@ interface AdminUser {
   plan: string
   credits: number
   subscription_started_at: string
+  signed_up_at: string // used by the calendar
   history: unknown
   memory: unknown
   chats: unknown
@@ -59,10 +60,23 @@ function formatDate(value: string) {
   })
 }
 
+function formatTime(value: string) {
+  const d = new Date(value)
+  if (isNaN(d.getTime())) return ""
+  return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+}
+
 function formatValue(v: unknown): string {
   if (v === null || v === undefined || v === "") return "—"
   if (typeof v === "object") return JSON.stringify(v)
   return String(v)
+}
+
+// Local-date key like "2026-12-02"
+function dayKey(d: Date) {
+  const m = String(d.getMonth() + 1).padStart(2, "0")
+  const day = String(d.getDate()).padStart(2, "0")
+  return `${d.getFullYear()}-${m}-${day}`
 }
 
 /* ---------- small components ---------- */
@@ -173,12 +187,176 @@ function Detail({ user }: { user: AdminUser }) {
   )
 }
 
+/* ---------- signup calendar ---------- */
+
+const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+function SignupCalendar({ users }: { users: AdminUser[] }) {
+  const [cursor, setCursor] = useState(() => {
+    const n = new Date()
+    return new Date(n.getFullYear(), n.getMonth(), 1)
+  })
+  const [selected, setSelected] = useState<string | null>(dayKey(new Date()))
+
+  // group users by the day they signed up
+  const byDay = useMemo(() => {
+    const map = new Map<string, AdminUser[]>()
+    for (const u of users) {
+      if (!u.signed_up_at) continue
+      const d = new Date(u.signed_up_at)
+      if (isNaN(d.getTime())) continue
+      const key = dayKey(d)
+      const list = map.get(key)
+      if (list) list.push(u)
+      else map.set(key, [u])
+    }
+    return map
+  }, [users])
+
+  const year = cursor.getFullYear()
+  const month = cursor.getMonth()
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const offset = (new Date(year, month, 1).getDay() + 6) % 7 // Monday first
+
+  const counts = Array.from({ length: daysInMonth }, (_, i) => {
+    return byDay.get(dayKey(new Date(year, month, i + 1)))?.length ?? 0
+  })
+  const monthTotal = counts.reduce((a, b) => a + b, 0)
+  const maxCount = Math.max(1, ...counts)
+
+  const todayKey = dayKey(new Date())
+  const selectedUsers = useMemo(() => {
+    const list = selected ? byDay.get(selected) ?? [] : []
+    return [...list].sort(
+      (a, b) => new Date(a.signed_up_at).getTime() - new Date(b.signed_up_at).getTime()
+    )
+  }, [selected, byDay])
+
+  function shift(n: number) {
+    setCursor(new Date(year, month + n, 1))
+  }
+
+  return (
+    <div className="rounded-lg bg-zinc-900 px-4 py-5 sm:px-6">
+      {/* Month header */}
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold">
+            {cursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}
+          </h2>
+          <p className="text-sm text-neutral-500">
+            {monthTotal} {monthTotal === 1 ? "signup" : "signups"} this month
+          </p>
+        </div>
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => shift(-1)}
+            aria-label="Previous month"
+            className="rounded-md p-2 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+          >
+            <ChevronLeft size={18} />
+          </button>
+          <button
+            onClick={() => {
+              const n = new Date()
+              setCursor(new Date(n.getFullYear(), n.getMonth(), 1))
+              setSelected(dayKey(n))
+            }}
+            className="rounded-md px-3 py-1.5 text-sm text-neutral-400 hover:bg-neutral-800 hover:text-white"
+          >
+            Today
+          </button>
+          <button
+            onClick={() => shift(1)}
+            aria-label="Next month"
+            className="rounded-md p-2 text-neutral-400 hover:bg-neutral-800 hover:text-white"
+          >
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+
+      {/* Grid */}
+      <div className="mt-5 grid grid-cols-7 gap-1.5 text-center text-xs text-neutral-500">
+        {WEEKDAYS.map((d) => (
+          <span key={d} className="pb-1">
+            {d}
+          </span>
+        ))}
+
+        {Array.from({ length: offset }).map((_, i) => (
+          <span key={`pad-${i}`} />
+        ))}
+
+        {counts.map((count, i) => {
+          const date = new Date(year, month, i + 1)
+          const key = dayKey(date)
+          const isSelected = selected === key
+          const isToday = key === todayKey
+          return (
+            <button
+              key={key}
+              onClick={() => setSelected(key)}
+              aria-pressed={isSelected}
+              aria-label={`${date.toDateString()}: ${count} signups`}
+              style={{
+                backgroundColor:
+                  count > 0 ? `rgba(255,255,255,${0.1 + 0.35 * (count / maxCount)})` : undefined,
+              }}
+              className={`flex aspect-square flex-col items-center justify-center rounded-md text-sm transition-colors ${
+                count === 0 ? "bg-zinc-950 text-neutral-500 hover:bg-neutral-800" : "text-white hover:brightness-125"
+              } ${isSelected ? "ring-2 ring-white" : isToday ? "ring-1 ring-neutral-500" : ""}`}
+            >
+              <span className="text-xs leading-none">{i + 1}</span>
+              {count > 0 && <span className="mt-1 text-sm font-semibold leading-none">{count}</span>}
+            </button>
+          )
+        })}
+      </div>
+
+      {/* Selected day */}
+      {selected && (
+        <div className="mt-6 border-t border-neutral-800 pt-4">
+          <p className="text-sm font-semibold">
+            {new Date(selected + "T00:00:00").toLocaleDateString("en-GB", {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}
+          </p>
+          <p className="mt-0.5 text-sm text-neutral-500">
+            {selectedUsers.length} {selectedUsers.length === 1 ? "signup" : "signups"}
+          </p>
+
+          {selectedUsers.length === 0 ? (
+            <p className="py-4 text-sm text-neutral-400">No one signed up on this day.</p>
+          ) : (
+            <ul className="mt-2 max-h-72 divide-y divide-neutral-800 overflow-y-auto">
+              {selectedUsers.map((u) => (
+                <li key={u.id} className="flex items-center justify-between gap-4 py-2.5 text-sm">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{u.name}</p>
+                    <p className="truncate text-neutral-500">{u.email}</p>
+                  </div>
+                  <span className="shrink-0 text-neutral-400">{formatTime(u.signed_up_at)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /* ---------- page ---------- */
 
 export default function AdminPage() {
   const [users, setUsers] = useState<AdminUser[]>([])
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<"all" | "active" | "inactive">("all")
+  const [view, setView] = useState<"list" | "calendar">("list")
   const [openId, setOpenId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
@@ -200,6 +378,9 @@ export default function AdminPage() {
         plan: u.plan || "free",
         credits: Number(u.credits ?? 0),
         subscription_started_at: u.subscription_started_at || "",
+        // Prefers a real signup field if your API has one, else falls back
+        signed_up_at:
+          u.created_at || u.createdAt || u.signup_at || u.signed_up_at || u.subscription_started_at || "",
         history: u.history,
         memory: u.memory,
         chats: u.chats,
@@ -219,22 +400,22 @@ export default function AdminPage() {
     load()
   }, [])
 
- const visible = useMemo(() => {
-  const q = query.trim().toLowerCase()
-  return users
-    .filter((u) => {
-      if (filter === "active" && !u.active) return false
-      if (filter === "inactive" && u.active) return false
-      if (!q) return true
-      return (
-        u.name.toLowerCase().includes(q) ||
-        u.username.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        u.plan.toLowerCase().includes(q)
-      )
-    })
-    .reverse()
-}, [users, query, filter])
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return users
+      .filter((u) => {
+        if (filter === "active" && !u.active) return false
+        if (filter === "inactive" && u.active) return false
+        if (!q) return true
+        return (
+          u.name.toLowerCase().includes(q) ||
+          u.username.toLowerCase().includes(q) ||
+          u.email.toLowerCase().includes(q) ||
+          u.plan.toLowerCase().includes(q)
+        )
+      })
+      .reverse()
+  }, [users, query, filter])
 
   const activeCount = users.filter((u) => u.active).length
 
@@ -254,116 +435,151 @@ export default function AdminPage() {
             disabled={loading}
             className="flex items-center gap-2 rounded-md  px-3 py-2 text-sm hover:bg-neutral-900 disabled:opacity-50"
           >
-           
             Refresh
           </button>
         </div>
 
-        {/* Search + filter */}
-        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <div className="flex flex-1 items-center gap-2 rounded-md  px-3 py-2 focus-within:border-none bg-zinc-950">
-            <Search size={16} className="text-neutral-400" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, email, plan"
-              className="w-full bg-transparent text-sm outline-none placeholder:text-neutral-400"
-            />
-            {query && (
-              <button onClick={() => setQuery("")} aria-label="Clear search">
-                <X size={16} className="text-neutral-400 hover:text-white" />
-              </button>
+        {/* View switch */}
+        <div className="mt-6 flex gap-4 text-sm">
+          {(["list", "calendar"] as const).map((v) => (
+            <button
+              key={v}
+              onClick={() => setView(v)}
+              className={`capitalize ${
+                view === v ? "font-semibold" : "text-neutral-500 hover:text-white"
+              }`}
+            >
+              {v === "list" ? "List" : "Signup calendar"}
+            </button>
+          ))}
+        </div>
+
+        {view === "calendar" ? (
+          <div className="mt-4">
+            {loading ? (
+              <div className="flex justify-center py-20 text-neutral-400">
+                <Loader2 className="animate-spin" size={20} />
+              </div>
+            ) : error ? (
+              <div className="py-20 text-center text-sm">
+                Could not load users.{" "}
+                <button onClick={load} className="underline underline-offset-4">
+                  Try again
+                </button>
+              </div>
+            ) : (
+              <SignupCalendar users={users} />
             )}
           </div>
+        ) : (
+          <>
+            {/* Search + filter */}
+            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <div className="flex flex-1 items-center gap-2 rounded-md  px-3 py-2 focus-within:border-none bg-zinc-950">
+                <Search size={16} className="text-neutral-400" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search name, email, plan"
+                  className="w-full bg-transparent text-sm outline-none placeholder:text-neutral-400"
+                />
+                {query && (
+                  <button onClick={() => setQuery("")} aria-label="Clear search">
+                    <X size={16} className="text-neutral-400 hover:text-white" />
+                  </button>
+                )}
+              </div>
 
-          <div className="flex gap-4 text-sm">
-            {(["all", "active", "inactive"] as const).map((f) => (
-              <button
-                key={f}
-                onClick={() => setFilter(f)}
-                className={`capitalize ${
-                  filter === f ? "font-semibold " : "text-neutral-500 hover:text-white"
-                }`}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Table */}
-        <div className="mt-6 ">
-          {/* Column labels, desktop only */}
-          <div className="hidden grid-cols-[1.4fr_1.6fr_0.7fr_0.7fr_0.7fr_1fr_24px] gap-3 px-4 py-2 text-xs text-neutral-500 md:grid">
-            <span>Name</span>
-            <span>Email</span>
-            <span>Plan</span>
-            <span>Credits</span>
-            <span>Status</span>
-            <span>Started</span>
-            <span />
-          </div>
-
-          {loading ? (
-            <div className="flex justify-center py-20 text-neutral-400">
-              <Loader2 className="animate-spin" size={20} />
+              <div className="flex gap-4 text-sm">
+                {(["all", "active", "inactive"] as const).map((f) => (
+                  <button
+                    key={f}
+                    onClick={() => setFilter(f)}
+                    className={`capitalize ${
+                      filter === f ? "font-semibold " : "text-neutral-500 hover:text-white"
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
             </div>
-          ) : error ? (
-            <div className="py-20 text-center text-sm">
-              Could not load users.{" "}
-              <button onClick={load} className="underline underline-offset-4">
-                Try again
-              </button>
+
+            {/* Table */}
+            <div className="mt-6 ">
+              {/* Column labels, desktop only */}
+              <div className="hidden grid-cols-[1.4fr_1.6fr_0.7fr_0.7fr_0.7fr_1fr_24px] gap-3 px-4 py-2 text-xs text-neutral-500 md:grid">
+                <span>Name</span>
+                <span>Email</span>
+                <span>Plan</span>
+                <span>Credits</span>
+                <span>Status</span>
+                <span>Started</span>
+                <span />
+              </div>
+
+              {loading ? (
+                <div className="flex justify-center py-20 text-neutral-400">
+                  <Loader2 className="animate-spin" size={20} />
+                </div>
+              ) : error ? (
+                <div className="py-20 text-center text-sm">
+                  Could not load users.{" "}
+                  <button onClick={load} className="underline underline-offset-4">
+                    Try again
+                  </button>
+                </div>
+              ) : visible.length === 0 ? (
+                <div className="py-20 text-center text-sm text-neutral-500">No users found.</div>
+              ) : (
+                <ul className=" ">
+                  {visible.map((u) => {
+                    const open = openId === u.id
+                    return (
+                      <li key={u.id}>
+                        <button
+                          onClick={() => setOpenId(open ? null : u.id)}
+                          aria-expanded={open}
+                          className="grid w-full grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 text-left hover:bg-neutral-900 md:grid-cols-[1.4fr_1.6fr_0.7fr_0.7fr_0.7fr_1fr_24px] rounded-lg cursor-pointer"
+                        >
+                          {/* Mobile layout */}
+                          <div className="min-w-0 md:hidden">
+                            <p className="truncate text-sm font-semibold">{u.name}</p>
+                            <p className="truncate text-sm text-neutral-500">{u.email}</p>
+                            <p className="mt-1 text-xs text-neutral-500">
+                              {u.plan} · {u.credits} credits · {u.active ? "Active" : "Inactive"}
+                            </p>
+                          </div>
+                          <ChevronDown
+                            size={16}
+                            className={`text-neutral-400 transition-transform md:hidden ${open ? "rotate-180" : ""}`}
+                          />
+
+                          {/* Desktop layout */}
+                          <span className="hidden truncate text-sm font-semibold md:block">{u.name}</span>
+                          <span className="hidden truncate text-sm text-neutral-400 md:block">{u.email}</span>
+                          <span className="hidden truncate text-sm md:block">{u.plan}</span>
+                          <span className="hidden text-sm md:block">{u.credits}</span>
+                          <span className="hidden text-sm md:block">{u.active ? "Active" : "Inactive"}</span>
+                          <span className="hidden text-sm text-neutral-400 md:block">
+                            {formatDate(u.subscription_started_at)}
+                          </span>
+                          <ChevronDown
+                            size={16}
+                            className={`hidden text-neutral-400 transition-transform md:block ${open ? "rotate-180" : ""}`}
+                          />
+                        </button>
+
+                        {open && <Detail user={u} />}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
             </div>
-          ) : visible.length === 0 ? (
-            <div className="py-20 text-center text-sm text-neutral-500">No users found.</div>
-          ) : (
-            <ul className=" ">
-              {visible.map((u) => {
-                const open = openId === u.id
-                return (
-                  <li key={u.id}>
-                    <button
-                      onClick={() => setOpenId(open ? null : u.id)}
-                      aria-expanded={open}
-                      className="grid w-full grid-cols-[1fr_auto] items-center gap-3 px-4 py-3 text-left hover:bg-neutral-900 md:grid-cols-[1.4fr_1.6fr_0.7fr_0.7fr_0.7fr_1fr_24px] rounded-lg cursor-pointer"
-                    >
-                      {/* Mobile layout */}
-                      <div className="min-w-0 md:hidden">
-                        <p className="truncate text-sm font-semibold">{u.name}</p>
-                        <p className="truncate text-sm text-neutral-500">{u.email}</p>
-                        <p className="mt-1 text-xs text-neutral-500">
-                          {u.plan} · {u.credits} credits · {u.active ? "Active" : "Inactive"}
-                        </p>
-                      </div>
-                      <ChevronDown
-                        size={16}
-                        className={`text-neutral-400 transition-transform md:hidden ${open ? "rotate-180" : ""}`}
-                      />
-
-                      {/* Desktop layout */}
-                      <span className="hidden truncate text-sm font-semibold md:block">{u.name}</span>
-                      <span className="hidden truncate text-sm text-neutral-400 md:block">{u.email}</span>
-                      <span className="hidden truncate text-sm md:block">{u.plan}</span>
-                      <span className="hidden text-sm md:block">{u.credits}</span>
-                      <span className="hidden text-sm md:block">{u.active ? "Active" : "Inactive"}</span>
-                      <span className="hidden text-sm text-neutral-400 md:block">
-                        {formatDate(u.subscription_started_at)}
-                      </span>
-                      <ChevronDown
-                        size={16}
-                        className={`hidden text-neutral-400 transition-transform md:block ${open ? "rotate-180" : ""}`}
-                      />
-                    </button>
-
-                    {open && <Detail user={u} />}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-        </div>
+          </>
+        )}
       </div>
     </div>
   )

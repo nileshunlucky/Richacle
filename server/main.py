@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Body, Form
+from fastapi import FastAPI, Body, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr
 from db import users_collection
@@ -12,6 +12,8 @@ from razrpay import router as razrpay_router
 from datetime import datetime
 import random
 import re
+from datetime import datetime, timezone
+
 
 app = FastAPI()
 
@@ -71,46 +73,44 @@ def generate_name_from_email(email: str) -> str:
 
 @app.post("/add-user")
 def save_referral(email: str = Form(...)):
-    # 1. Check if user exists with email
     user = users_collection.find_one({"email": email})
-    
     if user:
         return {"message": "User already exists"}
 
-    # 2. Generate unique username and a clean name
     username = generate_unique_username(email, users_collection)
     name = generate_name_from_email(email)
 
-    # 3. Insert as new user
     user_data = {
         "email": email,
         "name": name,
         "username": username,
         "credits": 100,
+        "created_at": datetime.now(timezone.utc),  # signup date and time
     }
 
     users_collection.insert_one(user_data)
-    
+
     return {
-        "message": "User added successfully", 
-        "data": {
-            "name": name,
-            "username": username
-        }
+        "message": "User added successfully",
+        "data": {"name": name, "username": username},
     }
+
+def to_utc_iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
 
 @app.get("/users-full")
 def get_users_full():
-
     try:
-        # Fetch all users with all fields
         users = list(users_collection.find({}))
 
-        # Convert ObjectId to string for JSON serialization
         for user in users:
-            if '_id' in user and hasattr(user['_id'], '__str__'):
-                user['_id'] = str(user['_id'])
+            created = user.get("created_at") or user["_id"].generation_time
+            user["created_at"] = to_utc_iso(created)
+            user["_id"] = str(user["_id"])
+
         return users
 
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=500, detail="Error fetching user data")
