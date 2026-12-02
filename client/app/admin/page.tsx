@@ -63,7 +63,9 @@ function formatDate(value: string) {
 function formatTime(value: string) {
   const d = new Date(value)
   if (isNaN(d.getTime())) return ""
-  return d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })
+  return d
+    .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true })
+    .toLowerCase()
 }
 
 function formatValue(v: unknown): string {
@@ -299,16 +301,31 @@ function SignupCalendar({ users }: { users: AdminUser[] }) {
               onClick={() => setSelected(key)}
               aria-pressed={isSelected}
               aria-label={`${date.toDateString()}: ${count} signups`}
-              style={{
-                backgroundColor:
-                  count > 0 ? `rgba(255,255,255,${0.1 + 0.35 * (count / maxCount)})` : undefined,
-              }}
-              className={`flex aspect-square flex-col items-center justify-center rounded-md text-sm transition-colors ${
-                count === 0 ? "bg-zinc-950 text-neutral-500 hover:bg-neutral-800" : "text-white hover:brightness-125"
-              } ${isSelected ? "ring-2 ring-white" : isToday ? "ring-1 ring-neutral-500" : ""}`}
+              style={
+                !isSelected && count > 0
+                  ? { backgroundColor: `rgba(255,255,255,${0.08 + 0.22 * (count / maxCount)})` }
+                  : undefined
+              }
+              className={`relative flex aspect-square items-center justify-center rounded-md transition-colors ${
+                isSelected
+                  ? "bg-white text-black"
+                  : count === 0
+                  ? "bg-zinc-950 text-neutral-500 hover:bg-neutral-800"
+                  : "text-white hover:brightness-125"
+              } ${!isSelected && isToday ? "ring-1 ring-neutral-400" : ""}`}
             >
-              <span className="text-xs leading-none">{i + 1}</span>
-              {count > 0 && <span className="mt-1 text-sm font-semibold leading-none">{count}</span>}
+              {/* date: small, top right */}
+              <span className="absolute right-1.5 top-1 text-[10px] leading-none opacity-70 sm:right-2 sm:top-1.5 sm:text-xs">
+                {i + 1}
+              </span>
+              {/* signups: big, center */}
+              <span
+                className={`text-xl font-semibold leading-none sm:text-3xl ${
+                  count === 0 && !isSelected ? "text-neutral-700" : ""
+                }`}
+              >
+                {count}
+              </span>
             </button>
           )
         })}
