@@ -40,7 +40,7 @@ export default function Navbar() {
 
   return (
     <nav
-      className={` inset-x-0 top-0 z-50 w-full px-6 md:py-7 py-4 md:px-8 transition-all duration-300 ease-in-out `}
+      className={` inset-x-0 top-0 z-50 w-full px-6 md:pt-5 pt-4 md:px-8 transition-all duration-300 ease-in-out `}
     >
       <div className="grid w-full grid-cols-3 items-center">
         {/* Left Spacer */}

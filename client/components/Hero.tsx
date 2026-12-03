@@ -3,7 +3,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, LoaderCircle, Search, Sparkles, X } from "lucide-react";
 import Link from "next/link";
-import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion, type Variants } from "framer-motion";
+
+/* ───────────────────────── Types ───────────────────────── */
+
+type ModelItem = {
+  id: string;
+  name: string;
+  provider: string;
+  tag?: string;
+};
 
 /* ───────────────────────── Data ───────────────────────── */
 
@@ -15,10 +24,7 @@ const headlineModels = [
   { name: "DeepSeek", src: "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Deepseek-logo-icon.svg/960px-Deepseek-logo-icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail" },
 ];
 
-/** @typedef {{ id: string, name: string, provider: string, tag?: string }} ModelItem */
-
-/** @type {ModelItem[]} */
-const MODELS = [
+const MODELS: ModelItem[] = [
   { id: "auto", name: "Auto", provider: "Richacle", tag: "Suggested" },
 
   // Anthropic
@@ -52,7 +58,7 @@ const MODELS = [
   { id: "mistral-large-4-0", name: "Mistral Large 4", provider: "Mistral" },
 ];
 
-const PROVIDER_STYLES = {
+const PROVIDER_STYLES: Record<string, string> = {
   Richacle: "from-red-500 to-red-800",
   Anthropic: "from-amber-400 to-orange-600",
   OpenAI: "from-emerald-400 to-emerald-700",
@@ -65,16 +71,17 @@ const PROVIDER_STYLES = {
   Mistral: "from-orange-400 to-red-600",
 };
 
-const EASE = [0.22, 1, 0.36, 1];
+// Explicit cubic-bezier tuple type (framer-motion rejects a plain number[])
+const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 /* ───────────────────── Entrance variants ───────────────────── */
 
-const container = {
+const container: Variants = {
   hidden: {},
   show: { transition: { staggerChildren: 0.12, delayChildren: 0.15 } },
 };
 
-const item = {
+const item: Variants = {
   hidden: { opacity: 0, y: 28, filter: "blur(10px)" },
   show: {
     opacity: 1,
@@ -156,7 +163,9 @@ function LavaBackground() {
 
 /* ───────────────────────── Model picker ───────────────────────── */
 
-function ProviderBadge({ model, size = "md" }) {
+// Currently unused (you removed the badges) — safe to delete along with
+// PROVIDER_STYLES and the Sparkles import, or keep it to bring badges back.
+function ProviderBadge({ model, size = "md" }: { model: ModelItem; size?: "sm" | "md" }) {
   const small = size === "sm";
   return (
     <span
@@ -169,13 +178,19 @@ function ProviderBadge({ model, size = "md" }) {
   );
 }
 
-function ModelPicker({ value, onChange }) {
+function ModelPicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (id: string) => void;
+}) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
-  const [placement, setPlacement] = useState("top");
-  const wrapRef = useRef(null);
-  const listRef = useRef(null);
+  const [placement, setPlacement] = useState<"top" | "bottom">("top");
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const selected = MODELS.find((m) => m.id === value) ?? MODELS[0];
 
@@ -201,7 +216,7 @@ function ModelPicker({ value, onChange }) {
     setOpen(true);
   };
 
-  const pick = (m) => {
+  const pick = (m?: ModelItem) => {
     if (!m) return;
     onChange(m.id);
     close();
@@ -210,10 +225,12 @@ function ModelPicker({ value, onChange }) {
   // click outside + Escape
   useEffect(() => {
     if (!open) return;
-    const onDown = (e) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) close();
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) close();
     };
-    const onKey = (e) => e.key === "Escape" && close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -230,7 +247,7 @@ function ModelPicker({ value, onChange }) {
       ?.scrollIntoView({ block: "nearest" });
   }, [active, open]);
 
-  const onSearchKey = (e) => {
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       setActive((i) => Math.min(i + 1, filtered.length - 1));
@@ -253,9 +270,8 @@ function ModelPicker({ value, onChange }) {
         onClick={toggle}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex items-center gap-2 rounded-full py-1.5 pl-2 pr-3 text-xs text-white/90 transition-colors cursor-pointer sm:text-sm"
+        className="flex cursor-pointer items-center gap-2 rounded-full py-1.5 pl-2 pr-3 text-xs text-white/90 transition-colors sm:text-sm"
       >
-        
         <span className="max-w-[9.5rem] truncate sm:max-w-none">{selected.name}</span>
         <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ duration: 0.3, ease: EASE }}>
           <ChevronDown size={14} className="text-white/60" />
@@ -271,12 +287,12 @@ function ModelPicker({ value, onChange }) {
             exit={{ opacity: 0, scale: 0.97, y: fromTop ? 6 : -6, filter: "blur(4px)" }}
             transition={{ type: "spring", stiffness: 420, damping: 32, mass: 0.7 }}
             style={{ transformOrigin: fromTop ? "bottom left" : "top left" }}
-            className={`absolute border-0 left-0 z-50 w-[min(23rem,calc(100vw-3rem))] overflow-hidden rounded-[22px] bg-[#1c1c1e]/95 shadow-[0_24px_80px_-12px_rgba(0,0,0,0.9)] ring-1 ring-white/[0.08] backdrop-blur-2xl ${
+            className={`absolute left-0 z-50 w-[min(23rem,calc(100vw-3rem))] overflow-hidden rounded-[22px] border-0 bg-[#1c1c1e]/95 shadow-[0_24px_80px_-12px_rgba(0,0,0,0.9)] ring-1 ring-white/[0.08] backdrop-blur-2xl ${
               fromTop ? "bottom-full mb-3" : "top-full mt-3"
             }`}
           >
             {/* search */}
-            <div className="p-2.5 pb-1.5 bg-black">
+            <div className="bg-black p-2.5 pb-1.5">
               <div className="flex items-center gap-2 rounded-xl bg-black px-3 py-2 transition-colors focus-within:bg-white/[0.12]">
                 <Search size={16} className="shrink-0 text-white/45" />
                 <input
@@ -317,7 +333,7 @@ function ModelPicker({ value, onChange }) {
             <div
               ref={listRef}
               role="listbox"
-              className="max-h-[min(20rem,38svh)] overflow-y-auto overscroll-contain px-1.5 pb-1.5 [scrollbar-color:rgba(255,255,255,0.2)_transparent] [scrollbar-width:thin] bg-black "
+              className="max-h-[min(20rem,38svh)] overflow-y-auto overscroll-contain bg-black px-1.5 pb-1.5 [scrollbar-color:rgba(255,255,255,0.2)_transparent] [scrollbar-width:thin]"
             >
               {filtered.length === 0 ? (
                 <div className="px-4 py-10 text-center">
@@ -347,8 +363,7 @@ function ModelPicker({ value, onChange }) {
                           active === i ? "bg-white/10" : "bg-transparent"
                         }`}
                       >
-                        
-                        <span className="min-w-0 flex-1 truncate text-[15px] text-white cursor-pointer">
+                        <span className="min-w-0 flex-1 cursor-pointer truncate text-[15px] text-white">
                           {m.name}
                         </span>
                         {m.tag && (
