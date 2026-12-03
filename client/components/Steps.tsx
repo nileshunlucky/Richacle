@@ -73,23 +73,24 @@ const usd = (n: number) => n.toLocaleString("en-US")
 
 const BLOBS = [
   {
-    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-700/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-900/70 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
     x: [0, 120, -40, 0], y: [0, -70, 30, 0], scale: [1, 1.35, 0.9, 1], duration: 14,
   },
   {
-    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-600/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
+    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-800/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
     x: [0, -90, 70, 0], y: [0, -90, -20, 0], scale: [1, 0.85, 1.3, 1], duration: 18,
   },
   {
-    className: "-bottom-44 right-[18%] h-80 w-80 bg-orange-700/45 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    className: "-bottom-44 right-[18%] h-80 w-80 bg-[#7a0f1a]/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
     x: [0, 80, -100, 0], y: [0, -60, 20, 0], scale: [1, 1.25, 0.95, 1], duration: 16,
   },
   {
-    className: "-bottom-36 -right-10 h-72 w-72 bg-red-800/60 blur-[100px] sm:h-96 sm:w-96",
+    className: "-bottom-36 -right-10 h-72 w-72 bg-red-950/80 blur-[100px] sm:h-96 sm:w-96",
     x: [0, -70, 40, 0], y: [0, -50, 10, 0], scale: [1, 1.2, 0.9, 1], duration: 20,
   },
   {
-    className: "-bottom-28 left-[40%] h-44 w-44 bg-red-500/50 blur-[80px] sm:h-56 sm:w-56",
+    // deep crimson core – the "hot" part of the lava, kept dark
+    className: "-bottom-28 left-[40%] h-44 w-44 bg-[#a3121f]/45 blur-[80px] sm:h-56 sm:w-56",
     x: [0, 140, -120, 0], y: [0, -40, -10, 0], scale: [1, 1.5, 0.8, 1], duration: 11,
   },
 ]
@@ -101,7 +102,7 @@ function LavaBackground() {
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
       {/* breathing base glow */}
       <motion.div
-        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_40%_at_50%_112%,rgba(185,28,28,0.7)_0%,rgba(127,29,29,0.35)_38%,rgba(69,10,10,0.12)_62%,transparent_80%)]"
+        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_40%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]"
         animate={reduce ? undefined : { opacity: [0.75, 1, 0.75] }}
         transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
       />
@@ -132,13 +133,13 @@ function LavaBackground() {
 
       {/* hot line along the bottom edge */}
       <motion.div
-        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-600/40 via-red-900/15 to-transparent"
+        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent"
         animate={reduce ? undefined : { opacity: [0.6, 1, 0.6] }}
         transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
       />
 
       {/* keep the top pure black */}
-      <div className="absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-black to-transparent" />
+      <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-black via-black/80 to-transparent" />
     </div>
   )
 }
@@ -185,7 +186,7 @@ function useResearchLoop() {
 
 function Card({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex h-[470px] w-[86vw] shrink-0 snap-center flex-col overflow-hidden rounded-[2rem] md:w-auto border border-white/80 bg-gradient-to-b from-white to-white/70 shadow-[0_20px_60px_-20px_rgba(220,38,38,0.45)] backdrop-blur">
+    <div className="relative flex h-[470px] w-[86vw] shrink-0 snap-center flex-col overflow-hidden rounded-[2rem] md:w-auto border border-white/80 bg-gradient-to-b from-white to-white/70 backdrop-blur">
       {children}
     </div>
   )
@@ -628,7 +629,7 @@ export default function TradingSolution() {
       <div
         ref={trackRef}
         onScroll={onScroll}
-        className="relative -mx-5 mt-10 flex snap-x snap-mandatory gap-4 overflow-x-auto px-[7vw] py-6 [scrollbar-width:none] md:mx-auto md:mt-14 md:grid md:max-w-6xl md:grid-cols-2 lg:grid-cols-3 md:gap-5 md:overflow-visible md:px-0 md:py-0 [&::-webkit-scrollbar]:hidden "
+        className="relative -mx-5 mt-10 flex snap-x snap-mandatory gap-4 overflow-x-auto px-[7vw] py-6 [scrollbar-width:none] md:mx-auto md:mt-14 md:grid md:max-w-6xl md:grid-cols-2 lg:grid-cols-3 md:gap-5 md:overflow-visible md:px-0 md:py-0 [&::-webkit-scrollbar]:hidden"
       >
         {/* 1 — Connect Binance */}
         <Card>
