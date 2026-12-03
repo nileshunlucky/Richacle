@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useRef, memo, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
-import AgentLava from "@/components/AgentLava";
 
 import Navbar from "@/components/Navbar"
 
@@ -1712,7 +1711,6 @@ const handleClearMemory = async () => {
   "flex-[2] flex flex-col bg-black min-w-[320px] max-w-[400px] transition-all md:relative isolate",
   !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
 )}>
-  <AgentLava />
 <div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
 
 <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right"><Plus size={20}/></h1>
@@ -1819,7 +1817,7 @@ const handleClearMemory = async () => {
               exit={{ opacity: 0, y: 10 }}
               className="p-4"
             >
-           <div className="relative bg-black backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
+           <div className="relative bg-zinc-950  backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
               
                 <div className="relative w-full">
   {/* Highlighted text layer — purely visual, sits behind the textarea */}
