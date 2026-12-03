@@ -42,13 +42,14 @@ export default function Navbar() {
     <nav
       className={` inset-x-0 top-0 z-50 w-full px-6 md:pt-5 pt-4 md:px-8 transition-all duration-300 ease-in-out `}
     >
-      <div className="grid w-full grid-cols-3 items-center">
+      <div className="grid w-full grid-cols-2 items-center">
         {/* Left Spacer */}
-        <div />
+       
 
         {/* Centered Logo */}
         <Link href="/" className="justify-self-center text-center">
-          <h1 className="font-bold text-3xl md:text-5xl">
+          <h1 className="font-bold text-2xl md:text-4xl flex items-center">
+           <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
             RICHACLE
           </h1>
         </Link>

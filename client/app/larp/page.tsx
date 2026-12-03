@@ -1747,7 +1747,9 @@ const hi = Math.max(adverseLimit, favorableLimit);
       }
     >
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-          <h1 onClick={openEdit} className="text-xl text-white font-semibold theseason cursor-pointer">RICHACLE</h1>
+          <h1 onClick={openEdit} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
+           <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
+          RICHACLE</h1>
 
           <div className="flex items-center gap-3">
             <div className="flex items-center text-sm font-semibold text-white tabular-nums">
