@@ -1100,7 +1100,7 @@ const ModelPicker = memo(function ModelPicker({
       </button>
 
       {open && (
-        <div className="absolute bottom-full left-0 mb-2 w-64 z-50 rounded-2xl bg-[#1c1c1e]/50 backdrop-blur-xl shadow-2xl overflow-hidden">
+        <div className="absolute bottom-full left-0 mb-2 w-64 z-50 rounded-2xl bg-black backdrop-blur-xl shadow-2xl overflow-hidden">
   {/* Search */}
   <div className="flex items-center gap-2 px-3 py-2 m-1.5 rounded-xl bg-white/5">
     <Search size={13} className="text-white/40" />
@@ -1433,7 +1433,7 @@ const showTradeWidget = (data: any) => {
             content: (
               <div className="p-3.5 text-xl text-zinc-200 flex justify-between items-center w-full">
                 <h1 className="">Confidence {data.confidence}%</h1>
-                <h1 className=" theseason">RICHACLE</h1>
+                <h1 className="font-bold text-2xl theseason">RICHACLE</h1>
               </div>
             ),
           }]
@@ -1726,7 +1726,7 @@ const handleClearMemory = async () => {
 {messages.length === 0 && (
   <div className="w-full justify-center items-center flex h-full">
     <h1 
-      className="text-4xl font-bold sanf pulse"
+      className="text-4xl  font-bold pulse"
     >
       RICHACLE
     </h1>
@@ -1827,7 +1827,7 @@ const handleClearMemory = async () => {
               exit={{ opacity: 0, y: 10 }}
               className="p-4"
             >
-           <div className="relative bg-black/80 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
+           <div className="relative bg-black backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
               
                 <div className="relative w-full">
   {/* Highlighted text layer — purely visual, sits behind the textarea */}
