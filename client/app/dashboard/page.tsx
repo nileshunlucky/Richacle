@@ -1725,6 +1725,7 @@ const handleClearMemory = async () => {
 
 {messages.length === 0 && (
   <div className="w-full justify-center items-center flex h-full">
+ 
     <h1 
       className="text-4xl  font-bold pulse"
     >
@@ -1786,10 +1787,7 @@ const handleClearMemory = async () => {
             
             {isSearching && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-1 pt-1">
-                <span className="relative flex size-3">
-  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
-  <span className="relative inline-flex size-3 rounded-full bg-white"></span>
-</span>
+                
                 
  {tradeStatusText && (
       <span className="text-white/40 pulse">{tradeStatusText}</span>
@@ -1799,19 +1797,13 @@ const handleClearMemory = async () => {
 
             {isTrading && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-1 pt-1">
-              <span className="relative flex size-3">
-  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
-  <span className="relative inline-flex size-3 rounded-full bg-white"></span>
-</span> 
+              
                 <span className=" text-white/40 pulse">Trading</span>
               </motion.div>
             )}
             {isClosing && (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-1 pt-1">
-              <span className="relative flex size-3">
-  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
-  <span className="relative inline-flex size-3 rounded-full bg-white"></span>
-</span> 
+              
                 <span className=" text-white/40 pulse">Closing</span>
               </motion.div>
             )}

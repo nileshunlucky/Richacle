@@ -216,7 +216,10 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
       {/* Top bar */}
       <div className="flex justify-between md:px-12 px-3 py-3 h-12 items-center bg-transparent">
         {/* Logo */}
-        <span className="font-bold  text-3xl">RICHACLE</span>
+        
+        <span className="font-bold md:text-3xl text-2xl flex items-center ">
+         <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
+        RICHACLE</span>
 
         {/* Balance + connect button */}
         <div className="relative">
@@ -273,7 +276,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <BinanceIcon className="h-4 w-4 text-white" />
-                      <h2 className="text-sm font-semibold">Connect Binance</h2>
+                      <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
                     </div>
                     <button
                       onClick={() => setIsModalOpen(false)}
