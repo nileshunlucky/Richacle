@@ -1,6 +1,7 @@
 "use client"
 
 import React, { useEffect, useRef, useState } from "react"
+import { motion, useReducedMotion } from "framer-motion"
 import { ArrowLeft, ArrowRight, ArrowUp, Check, ChevronDown, Info, Plus, ShieldCheck } from "lucide-react"
 
 /* ----------------------------- Data ----------------------------- */
@@ -68,6 +69,80 @@ const fadeBottom = {
 
 const usd = (n: number) => n.toLocaleString("en-US")
 
+/* ------------------------- Lava background ------------------------- */
+
+const BLOBS = [
+  {
+    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-700/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    x: [0, 120, -40, 0], y: [0, -70, 30, 0], scale: [1, 1.35, 0.9, 1], duration: 14,
+  },
+  {
+    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-600/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
+    x: [0, -90, 70, 0], y: [0, -90, -20, 0], scale: [1, 0.85, 1.3, 1], duration: 18,
+  },
+  {
+    className: "-bottom-44 right-[18%] h-80 w-80 bg-orange-700/45 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    x: [0, 80, -100, 0], y: [0, -60, 20, 0], scale: [1, 1.25, 0.95, 1], duration: 16,
+  },
+  {
+    className: "-bottom-36 -right-10 h-72 w-72 bg-red-800/60 blur-[100px] sm:h-96 sm:w-96",
+    x: [0, -70, 40, 0], y: [0, -50, 10, 0], scale: [1, 1.2, 0.9, 1], duration: 20,
+  },
+  {
+    className: "-bottom-28 left-[40%] h-44 w-44 bg-red-500/50 blur-[80px] sm:h-56 sm:w-56",
+    x: [0, 140, -120, 0], y: [0, -40, -10, 0], scale: [1, 1.5, 0.8, 1], duration: 11,
+  },
+]
+
+function LavaBackground() {
+  const reduce = useReducedMotion()
+
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
+      {/* breathing base glow */}
+      <motion.div
+        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_40%_at_50%_112%,rgba(185,28,28,0.7)_0%,rgba(127,29,29,0.35)_38%,rgba(69,10,10,0.12)_62%,transparent_80%)]"
+        animate={reduce ? undefined : { opacity: [0.75, 1, 0.75] }}
+        transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
+      />
+
+      {/* moving lava blobs */}
+      {BLOBS.map((b, i) => (
+        <motion.div
+          key={i}
+          className={`absolute rounded-full mix-blend-screen will-change-transform ${b.className}`}
+          animate={
+            reduce
+              ? undefined
+              : {
+                  x: b.x,
+                  y: b.y,
+                  scale: b.scale,
+                  borderRadius: [
+                    "50% 50% 50% 50%",
+                    "62% 38% 55% 45%",
+                    "42% 58% 40% 60%",
+                    "50% 50% 50% 50%",
+                  ],
+                }
+          }
+          transition={{ duration: b.duration, repeat: Infinity, ease: "easeInOut", delay: i * -2.5 }}
+        />
+      ))}
+
+      {/* hot line along the bottom edge */}
+      <motion.div
+        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-600/40 via-red-900/15 to-transparent"
+        animate={reduce ? undefined : { opacity: [0.6, 1, 0.6] }}
+        transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
+      />
+
+      {/* keep the top pure black */}
+      <div className="absolute inset-x-0 top-0 h-1/3 bg-gradient-to-b from-black to-transparent" />
+    </div>
+  )
+}
+
 /* ------------------------- Research animation ------------------------- */
 
 function useResearchLoop() {
@@ -110,7 +185,7 @@ function useResearchLoop() {
 
 function Card({ children }: { children: React.ReactNode }) {
   return (
-    <div className="relative flex h-[470px] w-[86vw] shrink-0 snap-center flex-col overflow-hidden rounded-[2rem] md:w-auto border border-white/80 bg-gradient-to-b from-white to-white/70 shadow-[0_20px_50px_-20px_rgba(200,150,84,0.4)] backdrop-blur">
+    <div className="relative flex h-[470px] w-[86vw] shrink-0 snap-center flex-col overflow-hidden rounded-[2rem] md:w-auto border border-white/80 bg-gradient-to-b from-white to-white/70 shadow-[0_20px_60px_-20px_rgba(220,38,38,0.45)] backdrop-blur">
       {children}
     </div>
   )
@@ -150,8 +225,8 @@ function ConnectBinanceUI() {
       <div className="flex items-center gap-2">
         <span className="flex h-7 w-7 items-center justify-center ">
           <svg viewBox="0 0 24 24" fill="currentColor">
-      <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
-    </svg>
+            <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
+          </svg>
         </span>
         <div>
           <div className="text-sm font-medium text-zinc-900">Binance Futures</div>
@@ -497,7 +572,7 @@ function useCarousel() {
 }
 
 function CarouselControls({ count, index, goTo }: { count: number; index: number; goTo: (i: number) => void }) {
-  const arrow = "flex h-8 w-8 items-center justify-center rounded-full bg-zinc-200/70 text-zinc-800 transition-opacity disabled:opacity-40"
+  const arrow = "flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-white transition-opacity disabled:opacity-30"
 
   return (
     <div className="mt-6 flex items-center justify-center gap-3 md:hidden">
@@ -505,13 +580,13 @@ function CarouselControls({ count, index, goTo }: { count: number; index: number
         <ArrowLeft className="h-4 w-4" />
       </button>
 
-      <div className="flex items-center gap-2 rounded-full bg-white/70 px-4 py-3">
+      <div className="flex items-center gap-2 rounded-full bg-white/10 px-4 py-3 backdrop-blur">
         {Array.from({ length: count }, (_, i) => (
           <button
             key={i}
             aria-label={`Go to card ${i + 1}`}
             onClick={() => goTo(i)}
-            className={`h-2.5 rounded-full transition-all duration-300 ${i === index ? "w-9 bg-zinc-900" : "w-2.5 bg-zinc-300"}`}
+            className={`h-2.5 rounded-full transition-all duration-300 ${i === index ? "w-9 bg-white" : "w-2.5 bg-white/25"}`}
           />
         ))}
       </div>
@@ -529,20 +604,22 @@ export default function TradingSolution() {
   const { trackRef, index, onScroll, goTo } = useCarousel()
 
   return (
-    <section className="relative overflow-hidden bg-[#faf6ef] px-5 py-20 text-zinc-900">
-      {/* golden glow behind the headline */}
-      <div className="pointer-events-none absolute left-1/2 top-10 h-[420px] w-[760px] -translate-x-1/2 rounded-full bg-[linear-gradient(135deg,#8a5a2b_0%,#c89654_45%,#e2b878_100%)] opacity-40 blur-[110px]" />
+    <section className="relative isolate overflow-hidden bg-black px-5 py-20 text-white">
+      <LavaBackground />
 
       {/* Headline */}
-       <div className="relative mx-auto max-w-2xl text-center">
+      <div className="relative mx-auto max-w-2xl text-center">
         <h2 className="text-3xl leading-tight tracking-tight md:text-5xl">
-          Your <span className="theseason bg-[linear-gradient(135deg,#6b4423_0%,#a97142_50%,#c89654_100%)] bg-clip-text text-transparent font-bold">Trading Agent</span>
+          Your{" "}
+          <span className="theseason bg-[linear-gradient(135deg,#b8864a_0%,#d9a964_50%,#f0c987_100%)] bg-clip-text font-bold text-transparent">
+            Trading Agent
+          </span>
           <br />
           Should do all workflows in sec.
         </h2>
-        <p className="mt-6 text-sm text-zinc-500 md:text-lg">
-          <span className="text-zinc-800">
-           Scans the market, deeply research, analysis, risk manage and execute it by you.
+        <p className="mt-6 text-sm text-white/50 md:text-lg">
+          <span className="text-white/80">
+            Scans the market, deeply research, analysis, risk manage and execute it by you.
           </span>
         </p>
       </div>

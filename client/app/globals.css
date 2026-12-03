@@ -23,16 +23,9 @@ body::-webkit-scrollbar {
   display: none;
 }
 
-@font-face {
-  font-family: 'theseason Display';
-  src: url('/theseason.otf') format('truetype');
-  font-weight: 100;
-  font-style: normal;
-}
 
-.theseason {
-  font-family: 'theseason Display', serif;
-}
+
+
 
 @font-face {
   font-family: 'sanf Display';

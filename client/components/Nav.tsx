@@ -40,11 +40,7 @@ export default function Navbar() {
 
   return (
     <nav
-      className={`fixed inset-x-0 top-0 z-50 w-full px-6 md:py-7 py-4 md:px-8 transition-all duration-300 ease-in-out ${
-        scrolled
-          ? "bg-white text-black"
-          : "bg-transparent text-white"
-      }`}
+      className={` inset-x-0 top-0 z-50 w-full px-6 md:py-7 py-4 md:px-8 transition-all duration-300 ease-in-out `}
     >
       <div className="grid w-full grid-cols-3 items-center">
         {/* Left Spacer */}
@@ -52,7 +48,7 @@ export default function Navbar() {
 
         {/* Centered Logo */}
         <Link href="/" className="justify-self-center text-center">
-          <h1 className="theseason text-3xl md:text-5xl">
+          <h1 className="font-bold text-3xl md:text-5xl">
             RICHACLE
           </h1>
         </Link>

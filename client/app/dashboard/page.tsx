@@ -1725,7 +1725,7 @@ const handleClearMemory = async () => {
 {messages.length === 0 && (
   <div className="w-full justify-center items-center flex h-full">
     <h1 
-      className="text-3xl theseason pulse"
+      className="text-4xl font-bold sanf pulse"
     >
       RICHACLE
     </h1>
