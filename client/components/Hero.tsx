@@ -95,23 +95,24 @@ const item: Variants = {
 
 const blobs = [
   {
-    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-700/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-900/70 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
     x: [0, 120, -40, 0], y: [0, -70, 30, 0], scale: [1, 1.35, 0.9, 1], duration: 14,
   },
   {
-    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-600/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
+    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-800/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
     x: [0, -90, 70, 0], y: [0, -90, -20, 0], scale: [1, 0.85, 1.3, 1], duration: 18,
   },
   {
-    className: "-bottom-44 right-[18%] h-80 w-80 bg-orange-700/45 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+    className: "-bottom-44 right-[18%] h-80 w-80 bg-[#7a0f1a]/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
     x: [0, 80, -100, 0], y: [0, -60, 20, 0], scale: [1, 1.25, 0.95, 1], duration: 16,
   },
   {
-    className: "-bottom-36 -right-10 h-72 w-72 bg-red-800/60 blur-[100px] sm:h-96 sm:w-96",
+    className: "-bottom-36 -right-10 h-72 w-72 bg-red-950/80 blur-[100px] sm:h-96 sm:w-96",
     x: [0, -70, 40, 0], y: [0, -50, 10, 0], scale: [1, 1.2, 0.9, 1], duration: 20,
   },
   {
-    className: "-bottom-28 left-[40%] h-44 w-44 bg-red-500/50 blur-[80px] sm:h-56 sm:w-56",
+    // deep crimson core – the "hot" part of the lava, kept dark
+    className: "-bottom-28 left-[40%] h-44 w-44 bg-[#a3121f]/45 blur-[80px] sm:h-56 sm:w-56",
     x: [0, 140, -120, 0], y: [0, -40, -10, 0], scale: [1, 1.5, 0.8, 1], duration: 11,
   },
 ];
@@ -122,7 +123,7 @@ function LavaBackground() {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
       <motion.div
-        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_50%_at_50%_112%,rgba(185,28,28,0.7)_0%,rgba(127,29,29,0.35)_38%,rgba(69,10,10,0.12)_62%,transparent_80%)]"
+        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_50%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]"
         animate={reduce ? undefined : { opacity: [0.75, 1, 0.75] }}
         transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
       />
@@ -151,12 +152,12 @@ function LavaBackground() {
       ))}
 
       <motion.div
-        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-600/40 via-red-900/15 to-transparent"
+        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent"
         animate={reduce ? undefined : { opacity: [0.6, 1, 0.6] }}
         transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
       />
 
-      <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-black to-transparent" />
+      <div className="absolute inset-x-0 top-0 h-2/3 bg-gradient-to-b from-black via-black/80 to-transparent" />
     </div>
   );
 }
@@ -422,7 +423,7 @@ export default function Hero() {
         {/* Headline */}
         <motion.h1
           variants={item}
-          className="mb-2 font-semibold leading-[1.15] text-[clamp(1.35rem,7.5vw,3.75rem)]"
+          className="mb-7 font-semibold text-3xl md:text-6xl"
         >
           <span className="block whitespace-nowrap">
             Your{" "}
@@ -498,7 +499,7 @@ export default function Hero() {
 
         {/* Prompt box — static (no focus movement), darker bg */}
         <motion.div variants={item} className="w-full max-w-3xl text-left">
-          <div className="rounded-3xl bg-black/80 p-5 shadow-[0_0_70px_-10px_rgba(220,38,38,0.35)] backdrop-blur-xl sm:p-7">
+          <div className="rounded-3xl bg-black/80 p-5 shadow-[0_0_70px_-10px_rgba(153,27,27,0.40)] backdrop-blur-xl sm:p-7">
             <textarea
               rows={3}
               value={prompt}

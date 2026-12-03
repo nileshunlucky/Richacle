@@ -628,7 +628,7 @@ export default function TradingSolution() {
       <div
         ref={trackRef}
         onScroll={onScroll}
-        className="relative -mx-5 mt-10 flex snap-x snap-mandatory gap-4 overflow-x-auto px-[7vw] py-6 [scrollbar-width:none] md:mx-auto md:mt-14 md:grid md:max-w-6xl md:grid-cols-2 lg:grid-cols-3 md:gap-5 md:overflow-visible md:px-0 md:py-0 [&::-webkit-scrollbar]:hidden"
+        className="relative -mx-5 mt-10 flex snap-x snap-mandatory gap-4 overflow-x-auto px-[7vw] py-6 [scrollbar-width:none] md:mx-auto md:mt-14 md:grid md:max-w-6xl md:grid-cols-2 lg:grid-cols-3 md:gap-5 md:overflow-visible md:px-0 md:py-0 [&::-webkit-scrollbar]:hidden "
       >
         {/* 1 — Connect Binance */}
         <Card>
