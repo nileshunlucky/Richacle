@@ -1,57 +1,43 @@
-import json
 import os
-import re
 import traceback
-import uuid
-from datetime import datetime, timezone
-
-import boto3
 import ccxt.async_support as ccxt
-from cryptography.fernet import Fernet
-from dotenv import load_dotenv
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Form, HTTPException, File, UploadFile
 from openai import OpenAI
 from pydantic import BaseModel, Field
-
+from dotenv import load_dotenv
 from db import users_collection
+from cryptography.fernet import Fernet
+import json
+from datetime import datetime, timezone
+import re
+import uuid
+import boto3
 
-# Load .env BEFORE reading any environment variable
-load_dotenv()
-
-router = APIRouter()
-
-# ---------------------------------------------------------------------------
-# Clients / config
-# ---------------------------------------------------------------------------
+# Initialize AWS S3 Client
 s3_client = boto3.client(
-    "s3",
+    's3',
     aws_access_key_id=os.getenv("AWS_ACCESS_KEY_ID"),
     aws_secret_access_key=os.getenv("AWS_SECRET_ACCESS_KEY"),
-    region_name=os.getenv("AWS_REGION", "us-east-1"),
+    region_name=os.getenv("AWS_REGION", "us-east-1")
 )
 AWS_BUCKET_NAME = os.getenv("AWS_BUCKET_NAME")
 
+load_dotenv()
+
+router = APIRouter()
 openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 MASTER_KEY = os.getenv("MASTER_KEY")
-if not MASTER_KEY:
-    raise RuntimeError("MASTER_KEY is not set in the environment (.env)")
 fernet = Fernet(MASTER_KEY)
 
-FUTURES_OPTIONS = {
-    "defaultType": "future",
-    "defaultSubType": "linear",       # USD-M (USDT) perpetuals
-    "adjustForTimeDifference": True,  # avoids -1021 timestamp errors
-    "recvWindow": 10000,
-}
+# Initialize Binance via CCXT
 
-# Public (no keys) Binance USD-M Futures client, used only for live prices
-exchange = ccxt.binance({"enableRateLimit": True, "options": dict(FUTURES_OPTIONS)})
+exchange = ccxt.binance({
+    'options': {
+        'defaultType': 'future', # This forces it to USD-M Futures
+    }
+})
 
-
-# ---------------------------------------------------------------------------
-# Models
-# ---------------------------------------------------------------------------
 class CryptoPrediction(BaseModel):
     symbol: str = Field(description="Trading pair in capital, e.g., 'BTC/USDT'.")
     side: str = Field(description="Prediction based on market condition: 'BUY' or 'SELL'.")
@@ -59,506 +45,193 @@ class CryptoPrediction(BaseModel):
     take_profit: float = Field(description="Target price calculated with 1:3 Risk-to-Reward.")
     stop_loss: float = Field(description="Stop loss price calculated to protect capital.")
     confidence: int = Field(description="Accuracy score between 0 and 100 representing prediction certainty.")
-    research_summary: str = Field(
-        description="Short 3-4 sentence research summary of the asset: current trend, key support/resistance, momentum, and why this setup was chosen."
-    )
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-def to_futures_symbol(symbol: str) -> str:
-    """BTC/USDT or BTCUSDT -> BTC/USDT:USDT (Binance USD-M perpetual)."""
-    s = symbol.upper().strip()
-    if ":" in s:
-        return s
-    if "/" not in s:
-        if s.endswith("USDT"):
-            s = f"{s[:-4]}/USDT"
-        else:
-            raise ValueError(f"Unsupported symbol: {symbol}")
-    return f"{s}:USDT"
-
-
-def to_binance_symbol(formatted_symbol: str) -> str:
-    """BTC/USDT:USDT -> BTCUSDT."""
-    return formatted_symbol.split(":")[0].replace("/", "")
-
+    research_summary: str = Field(description="Short 3-4 sentence research summary of the asset: current trend, key support/resistance, momentum, and why this setup was chosen.")
 
 async def get_live_price(symbol: str):
-    """Fetches the real-time futures price from Binance using CCXT."""
+    """Fetches real-time price from Binance using CCXT."""
     try:
-        ticker = await exchange.fetch_ticker(to_futures_symbol(symbol))
-        return ticker["last"]
+        # Clean symbol for CCXT (e.g., BTC/USDT)
+        ticker = await exchange.fetch_ticker(symbol)
+        return ticker['last']
     except Exception as e:
         print(f"CCXT Error fetching price for {symbol}: {e}")
         return None
 
 
-def get_user_client(email: str):
-    """Load the user, decrypt the saved secret and return a private Binance Futures client.
-    The caller MUST `await client.close()` when done."""
+@router.post("/api/clear-memory")
+async def clear_memory(email: str = Form(...)):
     user = users_collection.find_one({"email": email})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+    
+    users_collection.update_one({"email": email}, {"$set": {"history": []}})
+    
+    return {"status": "success", "message": "Memory cleared."}
 
-    binance_data = user.get("binance") or {}
+@router.post("/api/execute-trade")
+async def execute_trade(
+    email: str = Form(...),
+    symbol: str = Form(...),
+    side: str = Form(...), 
+    leverage: int = Form(...),
+    amount: float = Form(...), 
+    tp: float = Form(...),
+    sl: float = Form(...),
+):
+    # 1. Get Keys from DB
+    user = users_collection.find_one({"email": email})
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+
+    binance_data = user.get("binance", {})
     api_key = binance_data.get("apiKey")
     encrypted_secret = binance_data.get("apiSecret")
 
     if not api_key or not encrypted_secret:
         raise HTTPException(status_code=400, detail="Connect your Binance.")
 
+    # Decrypt the secret
     try:
         decrypted_secret = fernet.decrypt(encrypted_secret.encode()).decode()
     except Exception:
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to decrypt API secret. Check MASTER_KEY or re-save your keys.",
-        )
+        raise HTTPException(status_code=500, detail="Failed to decrypt API secret.")
 
-    return ccxt.binance({
-        "apiKey": api_key,
-        "secret": decrypted_secret,
-        "enableRateLimit": True,
-        "options": dict(FUTURES_OPTIONS),
+    # 2. Initialize Private Exchange
+    client = ccxt.binance({
+        'apiKey': api_key,
+        'secret': decrypted_secret, # Use the decrypted variable!
+        'options': {'defaultType': 'future'}
     })
-
-
-async def is_hedge_mode(client) -> bool:
-    """True if the account uses Hedge Mode (separate LONG/SHORT positions)."""
-    try:
-        res = await client.fapiPrivateGetPositionSideDual()
-        return str(res.get("dualSidePosition")).lower() == "true"
-    except Exception as e:
-        print(f"[hedge-mode] could not read position mode, assuming one-way: {e}")
-        return False
-
-
-def entry_params(hedge: bool, entry_side: str) -> dict:
-    """Params for the entry order. entry_side is 'buy' or 'sell'."""
-    if hedge:
-        return {"positionSide": "LONG" if entry_side == "buy" else "SHORT"}
-    return {}
-
-
-def exit_params(hedge: bool, entry_side: str) -> dict:
-    """Params for reduce-only exit orders (TP / SL / emergency close)."""
-    if hedge:
-        # reduceOnly is not allowed in Hedge Mode, positionSide does the job
-        return {"positionSide": "LONG" if entry_side == "buy" else "SHORT"}
-    return {"reduceOnly": True}
-
-
-async def cancel_protective_orders(client, formatted_symbol: str):
-    """Cancel leftover TP/SL (algo) orders and any other open orders for the symbol."""
-    binance_symbol = to_binance_symbol(formatted_symbol)
+    
 
     try:
-        algo_response = await client.fapiPrivateGetOpenAlgoOrders({"symbol": binance_symbol})
-        algo_orders = algo_response if isinstance(algo_response, list) else algo_response.get("orders", [])
-        for order in algo_orders:
-            algo_id = order.get("algoId")
-            if algo_id:
-                await client.fapiPrivateDeleteAlgoOrder({"algoId": algo_id})
-                print(f"[cancel] cancelled algoId={algo_id}")
-    except Exception as e:
-        print(f"[cancel] algo cancel error: {e}")
-
-    try:
-        await client.cancel_all_orders(formatted_symbol)
-    except Exception as e:
-        print(f"[cancel] cancel_all_orders error: {e}")
-
-
-async def emergency_close(client, formatted_symbol: str, entry_side: str, qty: float, hedge: bool) -> bool:
-    """Close a just-opened position when TP/SL placement failed. Returns True if closed."""
-    close_side = "sell" if entry_side == "buy" else "buy"
-    try:
-        await client.create_market_order(
-            formatted_symbol, close_side, qty, params=exit_params(hedge, entry_side)
-        )
-        closed = True
-    except Exception as e:
-        print(f"[emergency-close] FAILED to close {formatted_symbol}: {e}")
-        closed = False
-
-    await cancel_protective_orders(client, formatted_symbol)
-    return closed
-
-
-def order_too_small(formatted_symbol: str, leverage: int, min_position: float):
-    min_margin = (min_position / leverage) * 1.05  # 5% buffer
-    return HTTPException(
-        status_code=400,
-        detail=(
-            f"Order too small for {formatted_symbol}. "
-            f"Minimum position is about ${min_position:,.2f}. "
-            f"With {leverage}x leverage, use at least ${min_margin:,.2f} margin."
-        ),
-    )
-
-
-# ---------------------------------------------------------------------------
-# AI chat + trade setup
-# ---------------------------------------------------------------------------
-@router.post("/api/ai")
-async def autocomplete(
-    email: str = Form(...),
-    prompt: str = Form(...),
-    price: str = Form(None),
-    timeframe: str = Form(None),
-    model: str = Form(None),
-    symbol: str = Form(None),
-):
-    user = users_collection.find_one({"email": email})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    if int(user.get("credits", 0)) < 1:
-        raise HTTPException(status_code=403, detail="Credits exhausted")
-
-    history = user.get("history", [])
-
-    # normalize inputs coming from the frontend
-    ai_label = (model or "Richacle").strip() or "Richacle"
-    default_symbol = (symbol or "BTC/USDT").strip().upper()
-    tf = (timeframe or "15m").strip()
-    is_agent = bool(re.search(r"(?:^|\s)/trade-setup-agent\b", prompt, re.IGNORECASE)) \
-        and not re.search(r"\b(what|who|explain|about|tell me)\b", prompt, re.IGNORECASE)
-
-    # frontend already streams the live price via websocket, use it directly
-    try:
-        current_price = float(price) if price not in (None, "", "null") else None
-    except ValueError:
-        current_price = None
-
-    try:
-        # STEP 1: Detect intent + get reply in one call
-        response = openai_client.chat.completions.create(
-            model="gpt-4o-mini",
-            response_format={"type": "json_object"},
-            max_tokens=1000,
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        f"You are {ai_label} AI (crypto AI Agent for Predicting trades).\n"
-                        f"The user is currently viewing {default_symbol} on the {tf} timeframe"
-                        + (f", with a live price of {current_price}." if current_price else ".") +
-                        "\n"
-                        "Always respond with a JSON object with exactly three keys:\n"
-                        '- "reply": short, simple friendly response. if user ask about market data give a short summary clear valuable details (if its deeply ask give it bigger summary). If user asks for a price, write "The current price of {symbol} is {{LIVE_PRICE}}" — use exactly {{LIVE_PRICE}} as placeholder.\n'
-                        '- "wants_to_trade": true if the user wants to open/enter a trade on any crypto, or uses the /trade-setup-agent command (an AI agent that scans crypto, researches deeply, analyses, manages risk and sets up the trade), false otherwise.\n'
-                        '- "wants_price": true if user is asking for the current/live price of any crypto, false otherwise.\n'
-                        '- "symbol": trading pair in BASE/USDT format if wants_to_trade or wants_price is true '
-                        f'(default to {default_symbol} if the user does not clearly mention a different coin), otherwise null.'
-                    ),
-                },
-                *history,
-                {"role": "user", "content": prompt},
-            ],
-        )
-
-        data = json.loads(response.choices[0].message.content)
-        chat_res = data.get("reply", "")
-        wants_to_trade = data.get("wants_to_trade", False)
-        wants_price = data.get("wants_price", False)
-        detected_symbol = (data.get("symbol") or default_symbol).strip().upper()
-
-        if is_agent:
-            wants_to_trade = True
-            wants_price = False
-
-        # Update memory
-        history.append({"role": "user", "content": prompt})
-        history.append({"role": "assistant", "content": chat_res})
-        history = history[-10:]
-        users_collection.update_one(
-            {"email": email},
-            {"$inc": {"credits": -1}, "$set": {"history": history}},
-        )
-
-        if wants_price and not wants_to_trade:
-            # only hit the live-price fallback if the user asked about a
-            # different coin than the one already streaming on the frontend
-            if detected_symbol == default_symbol and current_price:
-                live_price = current_price
-            else:
-                live_price = await get_live_price(detected_symbol)
-
-            if live_price:
-                chat_res = chat_res.replace("{{LIVE_PRICE}}", f"${live_price:,.2f}")
-                chat_res = chat_res.replace("{LIVE_PRICE}", f"${live_price:,.2f}")
-                chat_res = chat_res.replace("LIVE_PRICE", f"${live_price:,.2f}")
-            else:
-                chat_res = f"Sorry, I couldn't fetch the live price for {detected_symbol} right now."
-
-            return {
-                "status": "success",
-                "chat_res": chat_res,
-                "wants_to_trade": False,
-                "trade_data": None,
-            }
-
-        # STEP 2: If trade intent, run prediction
-        trade_data = None
-        if wants_to_trade:
-            try:
-                if detected_symbol == default_symbol and current_price:
-                    live_price = current_price
-                else:
-                    live_price = await get_live_price(detected_symbol)
-
-                price_context = (
-                    f"The current live price for {detected_symbol} is {live_price}."
-                    if live_price
-                    else "Use recent 2026 technical levels."
-                )
-
-                completion = openai_client.beta.chat.completions.parse(
-                    model="gpt-4o-mini",
-                    messages=[
-                        {"role": "system", "content": (
-                            f"You are a real-time crypto research and prediction AI.\n"
-                            f"Context: {price_context}\n"
-                            f"The user is trading on the {tf} timeframe — scale TP/SL distance to match this timeframe's typical volatility "
-                            f"(tighter targets for lower timeframes like 1m/5m, wider targets for higher timeframes like 4h/1d).\n"
-                            f"1. Symbol: Use {detected_symbol}.\n"
-                            f"2. Side: Predict BUY or SELL.\n"
-                            f"3. Leverage: 1-125 based on volatility.\n"
-                            f"4. TP/SL: Calculate based on a 1:3 Risk-to-Reward ratio relative to the live price ({live_price}).\n"
-                            f"5. Confidence: 0-100 score based on technical strength.\n"
-                            f"6. research_summary: short, clear research on {detected_symbol} (trend, social news, x (twitter) reddit, reason for the setup).\n"
-                        )},
-                        {"role": "user", "content": prompt},
-                    ],
-                    response_format=CryptoPrediction,
-                )
-                trade_data = completion.choices[0].message.parsed.model_dump()
-            except Exception as trade_err:
-                print(f"Trade prediction failed: {trade_err}")
-                # Non-fatal, still return chat reply
-
-        return {
-            "status": "success",
-            "chat_res": chat_res,
-            "wants_to_trade": wants_to_trade,
-            "trade_data": trade_data,
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/api/clear-memory")
-async def clear_memory(email: str = Form(...)):
-    user = users_collection.find_one({"email": email})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    users_collection.update_one({"email": email}, {"$set": {"history": []}})
-    return {"status": "success", "message": "Memory cleared."}
-
-async def place_conditional_order(client, formatted_symbol: str, entry_side: str,
-                                  order_type: str, trigger_price: str, hedge: bool) -> dict:
-    """
-    Place a TP or SL on Binance USD-M Futures through the Algo Order API.
-    order_type: 'TAKE_PROFIT_MARKET' or 'STOP_MARKET'.
-    closePosition=true closes the whole position when triggered (no quantity needed).
-    """
-    params = {
-        "symbol": to_binance_symbol(formatted_symbol),
-        "side": "SELL" if entry_side == "buy" else "BUY",   # opposite of entry
-        "type": order_type,
-        "algoType": "CONDITIONAL",
-        "triggerPrice": trigger_price,
-        "workingType": "MARK_PRICE",
-        "closePosition": "true",
-    }
-    if hedge:
-        params["positionSide"] = "LONG" if entry_side == "buy" else "SHORT"
-    return await client.fapiPrivatePostAlgoOrder(params)
-
-
-@router.post("/api/execute-trade")
-async def execute_trade(
-    email: str = Form(...),
-    symbol: str = Form(...),
-    side: str = Form(...),
-    leverage: int = Form(...),
-    amount: float = Form(...),   # margin in USDT
-    tp: float = Form(...),
-    sl: float = Form(...),
-):
-    # 1. Validate input
-    side_u = side.strip().upper()
-    if side_u not in ("BUY", "SELL"):
-        raise HTTPException(status_code=400, detail="Side must be BUY or SELL")
-    if not (1 <= leverage <= 125):
-        raise HTTPException(status_code=400, detail="Leverage must be between 1 and 125")
-    if amount <= 0 or tp <= 0 or sl <= 0:
-        raise HTTPException(status_code=400, detail="Amount, TP and SL must be greater than 0")
-    try:
-        sym = to_futures_symbol(symbol)  # BTC/USDT:USDT
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    entry_side = side_u.lower()  # 'buy' / 'sell'
-    client = get_user_client(email)
-    entry_filled = False
-
-    try:
+        # Load markets to get precision rules (CRITICAL for Binance)
         await client.load_markets()
-        if sym not in client.markets:
-            raise HTTPException(status_code=400, detail=f"{sym} is not available on Binance Futures")
-        market = client.market(sym)
+        
+        # 3. Setup Leverage
+        formatted_symbol = symbol.upper() # Ensure it's BTC/USDT
+        await client.set_leverage(leverage, formatted_symbol)
 
-        # 2. Live price + TP/SL sanity
-        price = await get_live_price(sym)
-        if not price:
-            raise HTTPException(status_code=502, detail="Could not fetch live price")
+        # 4. Calculate Quantity with Correct Precision
+        price = await get_live_price(symbol)
+        if not price: raise Exception("Could not fetch live price for calculation")
+        
+        raw_quantity = (amount * leverage) / price
+        # Use CCXT helper to round to the exchange's required decimal places
+        quantity = float(client.amount_to_precision(formatted_symbol, raw_quantity))
+        
+        # 5. Execute Market Order (Side MUST be lowercase)
+        order_side = 'buy' if side.upper() == "BUY" else 'sell'
+        main_order = await client.create_market_order(formatted_symbol, order_side, quantity)
 
-        if entry_side == "buy" and not (sl < price < tp):
-            raise HTTPException(status_code=400,
-                detail=f"For a BUY, SL must be below and TP above the current price ({price}).")
-        if entry_side == "sell" and not (tp < price < sl):
-            raise HTTPException(status_code=400,
-                detail=f"For a SELL, TP must be below and SL above the current price ({price}).")
+        actual_fill_price = main_order.get('average') or main_order.get('price')
 
-        # 3. Balance
-        balance = await client.fetch_balance()
-        free_usdt = float((balance.get("USDT") or {}).get("free") or 0)
-        if amount > free_usdt:
-            raise HTTPException(status_code=400,
-                detail=f"Insufficient balance. Available: ${free_usdt:,.2f}, requested: ${amount:,.2f}.")
+        # 6. Set Take Profit & Stop Loss (Exit sides are opposite)
+        exit_side = 'sell' if order_side == 'buy' else 'buy'
+        
+        # Round TP/SL to correct price precision
+        tp_price = float(client.price_to_precision(formatted_symbol, tp))
+        sl_price = float(client.price_to_precision(formatted_symbol, sl))
 
-        # 4. Quantity + minimum size
-        limits = market.get("limits") or {}
-        min_qty = float((limits.get("amount") or {}).get("min") or 0)
-        min_cost = float((limits.get("cost") or {}).get("min") or 0)
-        min_position = max(min_qty * price, min_cost)
+        common_params = {
+            'reduceOnly': True,
+            'workingType': 'MARK_PRICE' # <--- Adds stability
+        }
 
-        quantity = float(client.amount_to_precision(sym, (amount * leverage) / price))
-        if quantity <= 0 or quantity < min_qty or quantity * price < min_cost:
-            raise order_too_small(sym, leverage, min_position)
-
-        # 5. Position mode + leverage
-        hedge = await is_hedge_mode(client)
-        await client.set_leverage(leverage, sym)
-
-        # 6. Market entry
-        entry = await client.create_market_order(
-            sym, entry_side, quantity, params=entry_params(hedge, entry_side)
+        # Take Profit
+        tp_order = await client.create_order(
+            symbol=formatted_symbol,
+            type='TAKE_PROFIT_MARKET',
+            side=exit_side,
+            amount=quantity,
+            params={**common_params,'stopPrice': tp_price}
         )
-        entry_filled = True
-        filled_qty = float(entry.get("filled") or 0) or quantity
-        fill_price = entry.get("average") or entry.get("price") or price
 
-        # 7. TP + SL via Algo Order API (if it fails, close the position)
-        tp_str = client.price_to_precision(sym, tp)
-        sl_str = client.price_to_precision(sym, sl)
-        try:
-            tp_order = await place_conditional_order(client, sym, entry_side, "TAKE_PROFIT_MARKET", tp_str, hedge)
-            sl_order = await place_conditional_order(client, sym, entry_side, "STOP_MARKET", sl_str, hedge)
-        except Exception as protect_err:
-            print(traceback.format_exc())
-            closed = await emergency_close(client, sym, entry_side, filled_qty, hedge)
-            note = ("The position was closed automatically." if closed else
-                    "WARNING: the position could NOT be closed automatically. Close it manually on Binance now.")
-            raise HTTPException(status_code=400,
-                detail=f"Entry filled but TP/SL failed ({protect_err}). {note}")
+        # Stop Loss
+        sl_order = await client.create_order(
+            symbol=formatted_symbol,
+            type='STOP_MARKET',
+            side=exit_side,
+            amount=quantity,
+            params={**common_params,'stopPrice': sl_price}
+        )
 
         return {
             "status": "success",
-            "message": "Trade executed",
-            "symbol": sym,
-            "side": side_u,
-            "leverage": leverage,
-            "quantity": filled_qty,
-            "positionValue": round(filled_qty * float(fill_price), 2),
-            "entryPrice": fill_price,
-            "orderId": entry.get("id"),
-            "tpId": tp_order.get("algoId"),
-            "slId": sl_order.get("algoId"),
+            "entryPrice": actual_fill_price,
+            "orderId": main_order['id'],
+            "tpId": tp_order['id'],
+            "slId": sl_order['id']
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         print(traceback.format_exc())
-        detail = f"Binance Error: {e}"
-        if entry_filled:
-            detail += " (An entry order may have been filled. Check your open positions on Binance.)"
-        raise HTTPException(status_code=400, detail=detail)
+        raise HTTPException(status_code=400, detail=f"Binance Error: {str(e)}")
     finally:
-        await client.close()
-# ---------------------------------------------------------------------------
-# Close position
-# ---------------------------------------------------------------------------
+        await client.close() # Clean up connection
+
 @router.post("/api/close-position")
 async def close_position(email: str = Form(...), symbol: str = Form(...)):
+    user = users_collection.find_one({"email": email})
+    if not user: raise HTTPException(status_code=404, detail="User not found")
+
+    binance_data = user.get("binance", {})
+    api_key = binance_data.get("apiKey")
+    encrypted_secret = binance_data.get("apiSecret")
+
+    decrypted_secret = fernet.decrypt(encrypted_secret.encode()).decode()
+
+    client = ccxt.binance({
+        'apiKey': api_key,
+        'secret': decrypted_secret,
+        'options': {'defaultType': 'future'}
+    })
+
     try:
-        formatted_symbol = to_futures_symbol(symbol)  # BTC/USDT:USDT
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        formatted_symbol = symbol.upper()
+        binance_symbol = formatted_symbol.replace("/", "")  # BTC/USDT → BTCUSDT
 
-    client = get_user_client(email)
+        # 1. Fetch position (your working approach — unchanged)
+        balance = await client.fetch_balance()
+        positions = balance['info']['positions']
+        active_pos = next((p for p in positions if p['symbol'] == binance_symbol), None)
 
-    try:
-        await client.load_markets()
-        hedge = await is_hedge_mode(client)
-
-        # 1. Find the active position(s). Hedge mode can have both LONG and SHORT.
-        positions = await client.fetch_positions([formatted_symbol])
-        open_positions = []
-        for p in positions:
-            info = p.get("info") or {}
-            amt = float(info.get("positionAmt") or 0)
-            if amt != 0:
-                open_positions.append((amt, str(info.get("positionSide") or "BOTH").upper()))
-
-        if not open_positions:
+        if not active_pos or float(active_pos['positionAmt']) == 0:
             return {"status": "error", "message": f"No active position found for {formatted_symbol}"}
 
-        # 2. Close each position with a reduce-only market order
-        closed_orders = []
-        total_closed = 0.0
-        for amt, position_side in open_positions:
-            side = "sell" if amt > 0 else "buy"
-            abs_amount = float(client.amount_to_precision(formatted_symbol, abs(amt)))
+        pos_amount = float(active_pos['positionAmt'])
+        side = 'sell' if pos_amount > 0 else 'buy'
+        abs_amount = abs(pos_amount)
 
-            if hedge and position_side in ("LONG", "SHORT"):
-                params = {"positionSide": position_side}
-            else:
-                params = {"reduceOnly": True}
+        # 2. Cancel TP/SL — since Dec 2025 these are ALGO orders on /fapi/v1/openAlgoOrders
+        # NOT visible to fetch_open_orders or cancel_all_orders at all
+        try:
+            algo_response = await client.fapiPrivateGetOpenAlgoOrders({'symbol': binance_symbol})
+            # Response is a list of algo orders directly
+            algo_orders = algo_response if isinstance(algo_response, list) else algo_response.get('orders', [])
+            for order in algo_orders:
+                algo_id = order.get('algoId')
+                if algo_id:
+                    await client.fapiPrivateDeleteAlgoOrder({'algoId': algo_id})
+                    print(f"[close-position] cancelled algoId={algo_id}")
+        except Exception as cancel_err:
+            print(f"[close-position] algo cancel error: {cancel_err}")
 
-            order = await client.create_market_order(
-                symbol=formatted_symbol,
-                side=side,
-                amount=abs_amount,
-                params=params,
-            )
-            closed_orders.append(order.get("id"))
-            total_closed += abs_amount
-
-        # 3. Remove leftover TP/SL orders
-        await cancel_protective_orders(client, formatted_symbol)
+        # 3. Close the position (your working approach — unchanged)
+        close_order = await client.create_market_order(
+            symbol=formatted_symbol,
+            side=side,
+            amount=abs_amount,
+            params={'reduceOnly': True}
+        )
 
         return {
             "status": "success",
-            "message": f"Closed {formatted_symbol} position of {total_closed}",
-            "orderId": closed_orders[0] if closed_orders else None,
-            "orderIds": closed_orders,
+            "message": f"Closed {formatted_symbol} position of {abs_amount}",
+            "orderId": close_order['id']
         }
 
-    except HTTPException:
-        raise
     except Exception as e:
         print(traceback.format_exc())
         raise HTTPException(status_code=400, detail=f"Close Error: {str(e)}")
     finally:
         await client.close()
-
 
