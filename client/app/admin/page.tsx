@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react"
 import { Search, X, Loader2, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react"
 
-const API_URL = "https://richacle.onrender.com/users-full"
+const API_URL = "https://api.richacle.com/users-full"
 
 interface AdminUser {
   id: string

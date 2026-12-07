@@ -39,7 +39,7 @@ if not MASTER_KEY:
 fernet = Fernet(MASTER_KEY)
 
 # Public (no keys) Binance USD-M Futures client, used only for live prices
-exchange = ccxt.binance({"options": {"defaultType": "future"}})
+exchange = ccxt.binance({"options": {"defaultType": "future", "defaultSubType": "linear"}})
 
 
 # ---------------------------------------------------------------------------
@@ -57,13 +57,23 @@ class CryptoPrediction(BaseModel):
     )
 
 
+def to_futures_symbol(symbol: str) -> str:
+    """BTC/USDT or BTCUSDT -> BTC/USDT:USDT (Binance USD-M perpetual)."""
+    s = symbol.upper().strip()
+    if ":" in s:
+        return s
+    if "/" not in s:
+        if s.endswith("USDT"):
+            s = f"{s[:-4]}/USDT"
+        else:
+            raise ValueError(f"Unsupported symbol: {symbol}")
+    return f"{s}:USDT"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 async def get_live_price(symbol: str):
-    """Fetches real-time price from Binance Futures using CCXT."""
     try:
-        ticker = await exchange.fetch_ticker(symbol)
+        ticker = await exchange.fetch_ticker(to_futures_symbol(symbol))
         return ticker["last"]
     except Exception as e:
         print(f"CCXT Error fetching price for {symbol}: {e}")
@@ -96,7 +106,7 @@ def get_user_client(email: str):
         "apiKey": api_key,
         "secret": decrypted_secret,
         "enableRateLimit": True,
-        "options": {"defaultType": "future"},
+        "options": {"defaultType": "future", "defaultSubType": "linear"},
     })
 
 
@@ -282,7 +292,7 @@ async def execute_trade(
         # Load markets to get precision rules (critical for Binance)
         await client.load_markets()
 
-        formatted_symbol = symbol.upper()  # e.g. BTC/USDT
+        formatted_symbol = to_futures_symbol(symbol)   # was: symbol.upper()  # e.g. BTC/USDT
 
         # Set leverage
         await client.set_leverage(leverage, formatted_symbol)
@@ -351,8 +361,9 @@ async def close_position(email: str = Form(...), symbol: str = Form(...)):
     client = get_user_client(email)
 
     try:
-        formatted_symbol = symbol.upper()
-        binance_symbol = formatted_symbol.replace("/", "")  # BTC/USDT -> BTCUSDT
+
+        formatted_symbol = to_futures_symbol(symbol)                      # BTC/USDT:USDT
+        binance_symbol = formatted_symbol.split(":")[0].replace("/", "")  # BTCUSDT
 
         # 1. Find the active position
         balance = await client.fetch_balance()
