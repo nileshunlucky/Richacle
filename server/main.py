@@ -84,6 +84,7 @@ def save_referral(email: str = Form(...)):
         "email": email,
         "name": name,
         "username": username,
+        "credits": 100,
         "created_at": datetime.now(timezone.utc),  # signup date and time
     }
 

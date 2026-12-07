@@ -38,8 +38,15 @@ if not MASTER_KEY:
     raise RuntimeError("MASTER_KEY is not set in the environment (.env)")
 fernet = Fernet(MASTER_KEY)
 
+FUTURES_OPTIONS = {
+    "defaultType": "future",
+    "defaultSubType": "linear",       # USD-M (USDT) perpetuals
+    "adjustForTimeDifference": True,  # avoids -1021 timestamp errors
+    "recvWindow": 10000,
+}
+
 # Public (no keys) Binance USD-M Futures client, used only for live prices
-exchange = ccxt.binance({"options": {"defaultType": "future", "defaultSubType": "linear"}})
+exchange = ccxt.binance({"enableRateLimit": True, "options": dict(FUTURES_OPTIONS)})
 
 
 # ---------------------------------------------------------------------------
@@ -57,6 +64,9 @@ class CryptoPrediction(BaseModel):
     )
 
 
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
 def to_futures_symbol(symbol: str) -> str:
     """BTC/USDT or BTCUSDT -> BTC/USDT:USDT (Binance USD-M perpetual)."""
     s = symbol.upper().strip()
@@ -68,10 +78,15 @@ def to_futures_symbol(symbol: str) -> str:
         else:
             raise ValueError(f"Unsupported symbol: {symbol}")
     return f"{s}:USDT"
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
+
+
+def to_binance_symbol(formatted_symbol: str) -> str:
+    """BTC/USDT:USDT -> BTCUSDT."""
+    return formatted_symbol.split(":")[0].replace("/", "")
+
+
 async def get_live_price(symbol: str):
+    """Fetches the real-time futures price from Binance using CCXT."""
     try:
         ticker = await exchange.fetch_ticker(to_futures_symbol(symbol))
         return ticker["last"]
@@ -106,8 +121,82 @@ def get_user_client(email: str):
         "apiKey": api_key,
         "secret": decrypted_secret,
         "enableRateLimit": True,
-        "options": {"defaultType": "future", "defaultSubType": "linear"},
+        "options": dict(FUTURES_OPTIONS),
     })
+
+
+async def is_hedge_mode(client) -> bool:
+    """True if the account uses Hedge Mode (separate LONG/SHORT positions)."""
+    try:
+        res = await client.fapiPrivateGetPositionSideDual()
+        return str(res.get("dualSidePosition")).lower() == "true"
+    except Exception as e:
+        print(f"[hedge-mode] could not read position mode, assuming one-way: {e}")
+        return False
+
+
+def entry_params(hedge: bool, entry_side: str) -> dict:
+    """Params for the entry order. entry_side is 'buy' or 'sell'."""
+    if hedge:
+        return {"positionSide": "LONG" if entry_side == "buy" else "SHORT"}
+    return {}
+
+
+def exit_params(hedge: bool, entry_side: str) -> dict:
+    """Params for reduce-only exit orders (TP / SL / emergency close)."""
+    if hedge:
+        # reduceOnly is not allowed in Hedge Mode, positionSide does the job
+        return {"positionSide": "LONG" if entry_side == "buy" else "SHORT"}
+    return {"reduceOnly": True}
+
+
+async def cancel_protective_orders(client, formatted_symbol: str):
+    """Cancel leftover TP/SL (algo) orders and any other open orders for the symbol."""
+    binance_symbol = to_binance_symbol(formatted_symbol)
+
+    try:
+        algo_response = await client.fapiPrivateGetOpenAlgoOrders({"symbol": binance_symbol})
+        algo_orders = algo_response if isinstance(algo_response, list) else algo_response.get("orders", [])
+        for order in algo_orders:
+            algo_id = order.get("algoId")
+            if algo_id:
+                await client.fapiPrivateDeleteAlgoOrder({"algoId": algo_id})
+                print(f"[cancel] cancelled algoId={algo_id}")
+    except Exception as e:
+        print(f"[cancel] algo cancel error: {e}")
+
+    try:
+        await client.cancel_all_orders(formatted_symbol)
+    except Exception as e:
+        print(f"[cancel] cancel_all_orders error: {e}")
+
+
+async def emergency_close(client, formatted_symbol: str, entry_side: str, qty: float, hedge: bool) -> bool:
+    """Close a just-opened position when TP/SL placement failed. Returns True if closed."""
+    close_side = "sell" if entry_side == "buy" else "buy"
+    try:
+        await client.create_market_order(
+            formatted_symbol, close_side, qty, params=exit_params(hedge, entry_side)
+        )
+        closed = True
+    except Exception as e:
+        print(f"[emergency-close] FAILED to close {formatted_symbol}: {e}")
+        closed = False
+
+    await cancel_protective_orders(client, formatted_symbol)
+    return closed
+
+
+def order_too_small(formatted_symbol: str, leverage: int, min_position: float):
+    min_margin = (min_position / leverage) * 1.05  # 5% buffer
+    return HTTPException(
+        status_code=400,
+        detail=(
+            f"Order too small for {formatted_symbol}. "
+            f"Minimum position is about ${min_position:,.2f}. "
+            f"With {leverage}x leverage, use at least ${min_margin:,.2f} margin."
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -274,7 +363,7 @@ async def clear_memory(email: str = Form(...)):
 
 
 # ---------------------------------------------------------------------------
-# Execute trade (market entry + TP + SL)
+# Execute trade (market entry + TP + SL, with safety checks)
 # ---------------------------------------------------------------------------
 @router.post("/api/execute-trade")
 async def execute_trade(
@@ -282,73 +371,153 @@ async def execute_trade(
     symbol: str = Form(...),
     side: str = Form(...),
     leverage: int = Form(...),
-    amount: float = Form(...),
+    amount: float = Form(...),   # margin in USDT
     tp: float = Form(...),
     sl: float = Form(...),
 ):
+    # ---- 1. Validate input before touching Binance ----
+    side_u = side.strip().upper()
+    if side_u not in ("BUY", "SELL"):
+        raise HTTPException(status_code=400, detail="Side must be BUY or SELL")
+    if not (1 <= leverage <= 125):
+        raise HTTPException(status_code=400, detail="Leverage must be between 1 and 125")
+    if amount <= 0 or tp <= 0 or sl <= 0:
+        raise HTTPException(status_code=400, detail="Amount, TP and SL must be greater than 0")
+    try:
+        formatted_symbol = to_futures_symbol(symbol)  # e.g. BTC/USDT:USDT
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    order_side = "buy" if side_u == "BUY" else "sell"
+    exit_side = "sell" if order_side == "buy" else "buy"
+
     client = get_user_client(email)
+    entry_filled = False
+    quantity = 0.0
+    hedge = False
 
     try:
-        # Load markets to get precision rules (critical for Binance)
+        # ---- 2. Market info + live price ----
         await client.load_markets()
+        if formatted_symbol not in client.markets:
+            raise HTTPException(status_code=400, detail=f"{formatted_symbol} is not available on Binance Futures")
+        market = client.market(formatted_symbol)
 
-        formatted_symbol = to_futures_symbol(symbol)   # was: symbol.upper()  # e.g. BTC/USDT
-
-        # Set leverage
-        await client.set_leverage(leverage, formatted_symbol)
-
-        # Calculate quantity with correct precision
         price = await get_live_price(formatted_symbol)
         if not price:
-            raise Exception("Could not fetch live price for calculation")
+            raise HTTPException(status_code=502, detail="Could not fetch live price for calculation")
 
-        raw_quantity = (amount * leverage) / price
+        # ---- 3. TP / SL must be on the correct side of the price ----
+        if order_side == "buy" and not (sl < price < tp):
+            raise HTTPException(
+                status_code=400,
+                detail=f"For a BUY, stop loss must be below and take profit above the current price ({price}).",
+            )
+        if order_side == "sell" and not (tp < price < sl):
+            raise HTTPException(
+                status_code=400,
+                detail=f"For a SELL, take profit must be below and stop loss above the current price ({price}).",
+            )
+
+        # ---- 4. Balance check ----
+        balance = await client.fetch_balance()
+        free_usdt = float((balance.get("USDT") or {}).get("free") or 0)
+        if amount > free_usdt:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient balance. Available: ${free_usdt:,.2f} USDT, requested margin: ${amount:,.2f}.",
+            )
+
+        # ---- 5. Minimum size checks (before amount_to_precision, which throws) ----
+        limits = market.get("limits") or {}
+        min_qty = float((limits.get("amount") or {}).get("min") or 0)
+        min_cost = float((limits.get("cost") or {}).get("min") or 0)
+        min_position = max(min_qty * price, min_cost)
+
+        position_value = amount * leverage
+        raw_quantity = position_value / price
+
+        if raw_quantity < min_qty or position_value < min_cost:
+            raise order_too_small(formatted_symbol, leverage, min_position)
+
         quantity = float(client.amount_to_precision(formatted_symbol, raw_quantity))
+        if quantity <= 0 or quantity < min_qty or quantity * price < min_cost:
+            raise order_too_small(formatted_symbol, leverage, min_position)
 
-        # Market order (side must be lowercase)
-        order_side = "buy" if side.upper() == "BUY" else "sell"
-        main_order = await client.create_market_order(formatted_symbol, order_side, quantity)
+        # ---- 6. Position mode + leverage ----
+        hedge = await is_hedge_mode(client)
+        await client.set_leverage(leverage, formatted_symbol)
 
+        # ---- 7. Entry order ----
+        main_order = await client.create_market_order(
+            formatted_symbol, order_side, quantity, params=entry_params(hedge, order_side)
+        )
+        entry_filled = True
+
+        filled_qty = float(main_order.get("filled") or 0) or quantity
         actual_fill_price = main_order.get("average") or main_order.get("price")
+        if not actual_fill_price:
+            try:
+                fetched = await client.fetch_order(main_order["id"], formatted_symbol)
+                actual_fill_price = fetched.get("average") or fetched.get("price")
+            except Exception as e:
+                print(f"[execute-trade] could not fetch fill price: {e}")
 
-        # TP / SL (exit side is opposite)
-        exit_side = "sell" if order_side == "buy" else "buy"
+        # ---- 8. TP + SL (if either fails, close the position) ----
         tp_price = float(client.price_to_precision(formatted_symbol, tp))
         sl_price = float(client.price_to_precision(formatted_symbol, sl))
+        protect_params = {**exit_params(hedge, order_side), "workingType": "MARK_PRICE"}
 
-        common_params = {
-            "reduceOnly": True,
-            "workingType": "MARK_PRICE",
-        }
-
-        tp_order = await client.create_order(
-            symbol=formatted_symbol,
-            type="TAKE_PROFIT_MARKET",
-            side=exit_side,
-            amount=quantity,
-            params={**common_params, "stopPrice": tp_price},
-        )
-
-        sl_order = await client.create_order(
-            symbol=formatted_symbol,
-            type="STOP_MARKET",
-            side=exit_side,
-            amount=quantity,
-            params={**common_params, "stopPrice": sl_price},
-        )
+        try:
+            tp_order = await client.create_order(
+                symbol=formatted_symbol,
+                type="TAKE_PROFIT_MARKET",
+                side=exit_side,
+                amount=filled_qty,
+                params={**protect_params, "stopPrice": tp_price},
+            )
+            sl_order = await client.create_order(
+                symbol=formatted_symbol,
+                type="STOP_MARKET",
+                side=exit_side,
+                amount=filled_qty,
+                params={**protect_params, "stopPrice": sl_price},
+            )
+        except Exception as protect_err:
+            print(traceback.format_exc())
+            closed = await emergency_close(client, formatted_symbol, order_side, filled_qty, hedge)
+            status_note = (
+                "The position was closed automatically."
+                if closed
+                else "WARNING: the position could NOT be closed automatically. Close it manually on Binance now."
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=f"Entry filled but TP/SL failed ({protect_err}). {status_note}",
+            )
 
         return {
             "status": "success",
             "message": "Trade executed",
+            "symbol": formatted_symbol,
+            "side": side_u,
+            "leverage": leverage,
+            "quantity": filled_qty,
+            "positionValue": round(filled_qty * float(actual_fill_price or price), 2),
             "entryPrice": actual_fill_price,
-            "orderId": main_order["id"],
-            "tpId": tp_order["id"],
-            "slId": sl_order["id"],
+            "orderId": main_order.get("id"),
+            "tpId": tp_order.get("id"),
+            "slId": sl_order.get("id"),
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(traceback.format_exc())
-        raise HTTPException(status_code=400, detail=f"Binance Error: {str(e)}")
+        detail = f"Binance Error: {str(e)}"
+        if entry_filled:
+            detail += " (An entry order may have been filled. Check your open positions on Binance.)"
+        raise HTTPException(status_code=400, detail=detail)
     finally:
         await client.close()
 
@@ -358,52 +527,62 @@ async def execute_trade(
 # ---------------------------------------------------------------------------
 @router.post("/api/close-position")
 async def close_position(email: str = Form(...), symbol: str = Form(...)):
+    try:
+        formatted_symbol = to_futures_symbol(symbol)  # BTC/USDT:USDT
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
     client = get_user_client(email)
 
     try:
+        await client.load_markets()
+        hedge = await is_hedge_mode(client)
 
-        formatted_symbol = to_futures_symbol(symbol)                      # BTC/USDT:USDT
-        binance_symbol = formatted_symbol.split(":")[0].replace("/", "")  # BTCUSDT
+        # 1. Find the active position(s). Hedge mode can have both LONG and SHORT.
+        positions = await client.fetch_positions([formatted_symbol])
+        open_positions = []
+        for p in positions:
+            info = p.get("info") or {}
+            amt = float(info.get("positionAmt") or 0)
+            if amt != 0:
+                open_positions.append((amt, str(info.get("positionSide") or "BOTH").upper()))
 
-        # 1. Find the active position
-        balance = await client.fetch_balance()
-        positions = balance["info"]["positions"]
-        active_pos = next((p for p in positions if p["symbol"] == binance_symbol), None)
-
-        if not active_pos or float(active_pos["positionAmt"]) == 0:
+        if not open_positions:
             return {"status": "error", "message": f"No active position found for {formatted_symbol}"}
 
-        pos_amount = float(active_pos["positionAmt"])
-        side = "sell" if pos_amount > 0 else "buy"
-        abs_amount = abs(pos_amount)
+        # 2. Close each position with a reduce-only market order
+        closed_orders = []
+        total_closed = 0.0
+        for amt, position_side in open_positions:
+            side = "sell" if amt > 0 else "buy"
+            abs_amount = float(client.amount_to_precision(formatted_symbol, abs(amt)))
 
-        # 2. Cancel TP/SL. These are algo orders and are not visible to
-        # fetch_open_orders / cancel_all_orders.
-        try:
-            algo_response = await client.fapiPrivateGetOpenAlgoOrders({"symbol": binance_symbol})
-            algo_orders = algo_response if isinstance(algo_response, list) else algo_response.get("orders", [])
-            for order in algo_orders:
-                algo_id = order.get("algoId")
-                if algo_id:
-                    await client.fapiPrivateDeleteAlgoOrder({"algoId": algo_id})
-                    print(f"[close-position] cancelled algoId={algo_id}")
-        except Exception as cancel_err:
-            print(f"[close-position] algo cancel error: {cancel_err}")
+            if hedge and position_side in ("LONG", "SHORT"):
+                params = {"positionSide": position_side}
+            else:
+                params = {"reduceOnly": True}
 
-        # 3. Close the position
-        close_order = await client.create_market_order(
-            symbol=formatted_symbol,
-            side=side,
-            amount=abs_amount,
-            params={"reduceOnly": True},
-        )
+            order = await client.create_market_order(
+                symbol=formatted_symbol,
+                side=side,
+                amount=abs_amount,
+                params=params,
+            )
+            closed_orders.append(order.get("id"))
+            total_closed += abs_amount
+
+        # 3. Remove leftover TP/SL orders
+        await cancel_protective_orders(client, formatted_symbol)
 
         return {
             "status": "success",
-            "message": f"Closed {formatted_symbol} position of {abs_amount}",
-            "orderId": close_order["id"],
+            "message": f"Closed {formatted_symbol} position of {total_closed}",
+            "orderId": closed_orders[0] if closed_orders else None,
+            "orderIds": closed_orders,
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(traceback.format_exc())
         raise HTTPException(status_code=400, detail=f"Close Error: {str(e)}")
