@@ -247,6 +247,38 @@ async def clear_memory(email: str = Form(...)):
     return {"status": "success", "message": "Memory cleared."}
 
 
+async def _get_actual_entry_price(
+    client: ccxt.binance,
+    formatted_symbol: str,
+    main_order: dict,
+    fallback_price: float,
+) -> float:
+    """Returns the real fill/position entry price from Binance when available."""
+    for field in ("average", "price"):
+        val = main_order.get(field)
+        if val is not None and float(val) > 0:
+            return float(val)
+
+    # Brief pause so Binance updates the position entry price
+    await asyncio.sleep(0.4)
+    try:
+        positions = await _run_step(
+            client.fetch_positions([formatted_symbol]),
+            "fetch_positions_entry_price",
+            timeout=10.0,
+        )
+        for pos in positions or []:
+            info = pos.get("info") or {}
+            pos_amt = float(pos.get("contracts") or info.get("positionAmt") or 0)
+            entry = pos.get("entryPrice") or info.get("entryPrice")
+            if abs(pos_amt) > 0 and entry is not None and float(entry) > 0:
+                return float(entry)
+    except Exception as e:
+        log.warning("[execute-trade] could not fetch exact entryPrice from position: %s", e)
+
+    return float(fallback_price)
+
+
 @router.post("/api/execute-trade")
 async def execute_trade(
     email: str = Form(...),
@@ -330,8 +362,11 @@ async def execute_trade(
                 client.create_market_order(formatted_symbol, order_side, quantity),
                 "create_market_order",
             )
-            fill_price = main_order.get("average") or main_order.get("price") or price
-            log.info("[execute-trade] entry filled id=%s price=%s", main_order.get("id"), fill_price)
+            fill_price = await _get_actual_entry_price(client, formatted_symbol, main_order, float(price))
+            log.info(
+                "[execute-trade] entry filled id=%s ticker_price=%s actual_entry=%s",
+                main_order.get("id"), price, fill_price,
+            )
 
             algo_ids = []
             try:
@@ -366,6 +401,7 @@ async def execute_trade(
             log.info("[execute-trade] DONE in %.2fs", elapsed)
             return {
                 "status": "success",
+                "tickerPrice": float(price),
                 "entryPrice": fill_price,
                 "orderId": main_order.get("id"),
                 "tpId": algo_ids[0],
