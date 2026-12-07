@@ -1186,6 +1186,9 @@ const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; cla
 );
 
 function VibeTradingUIContent() {
+  const scrollRef = useRef<HTMLDivElement>(null);
+const stickToBottomRef = useRef(true);
+const prevMsgCountRef = useRef(0);
 
   const searchParams = useSearchParams();
 
@@ -1303,7 +1306,7 @@ useEffect(() => {
   const fetchBinance = async () => {
     try {
       // 1. Fetch User Data (Binance Keys)
-      const userRes = await fetch(`https://richacle.onrender.com/user/${email}`);
+      const userRes = await fetch(`https://api.richacle.com/user/${email}`);
       const userData = await userRes.json();
 
       setUserProfile({
@@ -1350,7 +1353,7 @@ const handleAccept = async (tradeParams: TradeParams) => {
     formData.append("tp", tradeParams.tp);
     formData.append("sl", tradeParams.sl);
 
-    const response = await fetch("https://richacle.onrender.com/api/execute-trade", {
+    const response = await fetch("https://api.richacle.com/api/execute-trade", {
       method: "POST",
       body: formData,
     });
@@ -1490,7 +1493,7 @@ const handleCloseOrder = async (symbol: string , exitPriceOverride?: number) => 
     formData.append("email", email);
     formData.append("symbol", symbol);
 
-    const response = await fetch("https://richacle.onrender.com/api/close-position", {
+    const response = await fetch("https://api.richacle.com/api/close-position", {
       method: "POST",
       body: formData,
     });
@@ -1540,9 +1543,36 @@ useEffect(() => {
   }
 }, [prompt]);
 
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isSearching]);
+ // Track whether the user is near the bottom
+const handleScroll = () => {
+  const el = scrollRef.current;
+  if (!el) return;
+  stickToBottomRef.current =
+    el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+};
+
+useEffect(() => {
+  const el = scrollRef.current;
+  if (!el) return;
+
+  const isNewMessage = messages.length !== prevMsgCountRef.current;
+  prevMsgCountRef.current = messages.length;
+
+  const last = messages[messages.length - 1];
+  const isStreaming = !!last?.stream?.streaming;
+
+  // A message you just sent should always scroll down
+  if (isNewMessage && last?.role === "user") stickToBottomRef.current = true;
+  if (!stickToBottomRef.current) return;
+
+  if (isStreaming && !isNewMessage) {
+    // streaming tokens: instant, no animation to restart
+    el.scrollTop = el.scrollHeight;
+  } else {
+    // new message / widget: one smooth scroll
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }
+}, [messages, isSearching]);
 
 const handleSend = async () => {
   if (!prompt.trim() || !email) return;
@@ -1623,7 +1653,7 @@ const handleSend = async () => {
     formData.append("model", selectedModel);
     formData.append("symbol", activeSymbol);
 
-    await streamChat("https://richacle.onrender.com/api/chat", formData, onEvent);
+    await streamChat("https://api.richacle.com/api/chat", formData, onEvent);
 
     if (raf) cancelAnimationFrame(raf);
     flushTokens();
@@ -1670,7 +1700,7 @@ const handleClearMemory = async () => {
   try {
     const formData = new FormData();
     formData.append("email", email);
-    await fetch("https://richacle.onrender.com/api/clear-memory", { method: "POST", body: formData });
+    await fetch("https://api.richacle.com/api/clear-memory", { method: "POST", body: formData });
     setMessages([])
   } catch {
     toast.error("Failed to New Chat.");
@@ -1731,7 +1761,11 @@ const handleClearMemory = async () => {
     </h1>
   </div>
 )}
-        <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+       <div
+  ref={scrollRef}
+  onScroll={handleScroll}
+  className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar"
+>
           <AnimatePresence>
             {messages.map((msg, i) => (
               <motion.div 
@@ -1755,8 +1789,8 @@ const handleClearMemory = async () => {
                     "max-w-[90%] p-3 text-[16px] leading-7 rounded-lg",
                     msg.role === "user" ? "bg-zinc-950 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
                   )}>
-{msg.content.split(/(\/trade-agent)/gi).map((part, i) =>
-  /^\/trade-agent$/i.test(part) ? (
+{msg.content.split(/(\Start Trade Setup)/gi).map((part, i) =>
+  /^\Start Trade Setup$/i.test(part) ? (
     <span key={i} className="font-bold pulse">{part}</span>
   ) : (
     <span key={i}>{part}</span>
@@ -1826,8 +1860,8 @@ const handleClearMemory = async () => {
     className="absolute inset-0 w-full text-[16px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
     style={{ fontFamily: "inherit", lineHeight: "inherit" }}
   >
-{prompt.split(/(\/trade-agent)/gi).map((part, i) =>
-  /^\/trade-agent$/i.test(part) ? (
+{prompt.split(/(\Start Trade Setup)/gi).map((part, i) =>
+  /^\Start Trade Setup$/i.test(part) ? (
     <span key={i} className="font-bold pulse">{part}</span>
   ) : (
     <span key={i} className="text-white">{part}</span>
@@ -1862,7 +1896,7 @@ const handleClearMemory = async () => {
   />
   {showModeMenu && (
     <div className="absolute bottom-12 left-0 bg-[#141414] rounded-lg p-1 overflow-hidden z-50 min-w-[150px] shadow-xl">
-      {["/trade-agent"].map((mode) => (
+      {["Start Trade Setup"].map((mode) => (
   <button
     key={mode}
     onClick={() => insertMode(mode)}

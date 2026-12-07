@@ -1,58 +1,72 @@
-from fastapi import APIRouter, HTTPException, Form
-from pydantic import BaseModel
-import pandas as pd
-import ccxt
-import traceback
-from db import users_collection
 import os
+import traceback
+
+import ccxt
 from cryptography.fernet import Fernet
+from fastapi import APIRouter, Form, HTTPException
+
+from db import users_collection
 
 router = APIRouter()
 
 MASTER_KEY = os.getenv("MASTER_KEY")
+if not MASTER_KEY:
+    raise RuntimeError("MASTER_KEY is not set in the environment (.env)")
 fernet = Fernet(MASTER_KEY)
 
-@router.post("/api/balance")
-async def get_balance(email: str = Form(...)):
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+def make_exchange(api_key: str, secret: str) -> ccxt.binance:
+    """Real Binance USDT-M Futures client."""
+    return ccxt.binance({
+        "apiKey": api_key,
+        "secret": secret,
+        "enableRateLimit": True,
+        "options": {"defaultType": "future"},
+    })
+
+
+def get_user_exchange(email: str) -> ccxt.binance:
+    """Load the user, decrypt the saved secret and return a ready exchange client."""
     user = users_collection.find_one({"email": email})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    binance_creds = user.get("binance")
-    if not binance_creds or not binance_creds.get("apiKey"):
+    creds = user.get("binance")
+    if not creds or not creds.get("apiKey") or not creds.get("apiSecret"):
         raise HTTPException(status_code=400, detail="Binance API keys not configured")
 
-    apiSecret = binance_creds.get("apiSecret")
-    decrypted_secret = fernet.decrypt(apiSecret.encode()).decode()
+    try:
+        secret = fernet.decrypt(creds["apiSecret"].encode()).decode()
+    except Exception:
+        raise HTTPException(
+            status_code=500,
+            detail="Could not decrypt saved API secret. Check MASTER_KEY or re-save your keys.",
+        )
+
+    return make_exchange(creds["apiKey"], secret)
+
+
+# ---------------------------------------------------------------------------
+# Balance
+# ---------------------------------------------------------------------------
+@router.post("/api/balance")
+def get_balance(email: str = Form(...)):
+    exchange = get_user_exchange(email)
 
     try:
-        exchange = ccxt.binance({
-            'apiKey': binance_creds.get("apiKey"),
-            'secret': decrypted_secret,
-            'enableRateLimit': True,
-            'options': {'defaultType': 'future'},
-        })
-
-        if binance_creds.get("demo"):
-            exchange.enable_demo_trading(True)
-
-        # 1. Fetch General Balance
         balance = exchange.fetch_balance()
-        usdt_data = balance.get('USDT', {})
-        wallet_cash = usdt_data.get('total', 0.0)
-        available_cash = usdt_data.get('free', 0.0)
+        usdt = balance.get("USDT", {})
+        wallet_cash = float(usdt.get("total") or 0.0)
+        available_cash = float(usdt.get("free") or 0.0)
 
-        # 2. Fetch Unrealized PnL from active positions (THE FIX)
-        # This gets the live PnL for your -0.005 BTC short
         positions = exchange.fetch_positions()
-        total_unrealized_pnl = 0.0
-        
-        for pos in positions:
-            pnl = float(pos.get('unrealizedPnl', 0.0))
-            total_unrealized_pnl += pnl
+        total_unrealized_pnl = sum(
+            float(pos.get("unrealizedPnl") or 0.0) for pos in positions
+        )
 
-        # 3. Calculate Real Equity
-        # Equity = Your Cash + Your Live Profit/Loss
         equity = wallet_cash + total_unrealized_pnl
 
         return {
@@ -60,72 +74,65 @@ async def get_balance(email: str = Form(...)):
             "wallet_balance": round(wallet_cash, 2),
             "available_balance": round(available_cash, 2),
             "equity": round(equity, 2),
-            "unrealized_pnl": round(total_unrealized_pnl, 2), # This will now show -0.78
-            "currency": "USDT"
+            "unrealized_pnl": round(total_unrealized_pnl, 2),
+            "currency": "USDT",
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(traceback.format_exc())
         raise HTTPException(status_code=500, detail=f"Exchange error: {str(e)}")
 
+
+# ---------------------------------------------------------------------------
+# Save / validate Binance API keys
+# ---------------------------------------------------------------------------
 @router.post("/api/binance")
-async def autocomplete(
+def save_binance_keys(
     email: str = Form(...),
-    apiKey: str = Form(...), 
-    apiSecret: str = Form(...), 
-    isDemo: bool = Form(...), 
+    apiKey: str = Form(...),
+    apiSecret: str = Form(...),
 ):
+    api_key = apiKey.strip()
+    api_secret = apiSecret.strip()
 
-    # 1. Initialize the Binance client
-    exchange = ccxt.binance({
-        'apiKey': apiKey,
-        'secret': apiSecret,
-        'enableRateLimit': True,
-        'options': {'defaultType': 'future'},
-    })
+    user = users_collection.find_one({"email": email})
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
 
-    if isDemo:
-        exchange.enable_demo_trading(True)
+    exchange = make_exchange(api_key, api_secret)
 
+    # Validate key, secret, IP whitelist and Futures permission
     try:
-        # 2. Validate credentials by calling a private endpoint
-        # fetch_balance() requires a valid signature
         exchange.fetch_balance()
-        
-    except ccxt.AuthenticationError:
-        raise HTTPException(status_code=401, detail="Invalid Binance API Key or Secret")
+    except ccxt.AuthenticationError as e:
+        raise HTTPException(status_code=401, detail=f"Binance rejected the keys: {str(e)}")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Could not connect to Binance: {str(e)}")
 
-    # 3. If validation passes, proceed to database update
     try:
-        user = users_collection.find_one({"email": email})
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found")
-        
-        encrypted_secret = fernet.encrypt(apiSecret.encode()).decode()
-
+        encrypted_secret = fernet.encrypt(api_secret.encode()).decode()
         users_collection.update_one(
             {"email": email},
-            {
-                "$set": {
-                    "binance": {
-                        "apiKey": apiKey, 
-                        "apiSecret": encrypted_secret,
-                        "demo": isDemo
-                    },
-                }
-            }
+            {"$set": {"binance": {
+                "apiKey": api_key,
+                "apiSecret": encrypted_secret,
+            }}},
         )
         return {"status": "success", "message": "API keys validated and saved"}
-        
-    except Exception as e:
+    except Exception:
+        print(traceback.format_exc())
         raise HTTPException(status_code=500, detail="Database update failed")
 
+
+# ---------------------------------------------------------------------------
+# Engine toggle
+# ---------------------------------------------------------------------------
 @router.post("/api/engine")
-async def set_engine(
+def set_engine(
     email: str = Form(...),
-    toggle: bool = Form(...)
+    toggle: bool = Form(...),
 ):
     try:
         user = users_collection.find_one({"email": email})
@@ -140,43 +147,25 @@ async def set_engine(
 
         users_collection.update_one(
             {"email": email},
-            {"$set": {"engine": toggle}}
+            {"$set": {"engine": toggle}},
         )
-
         return {"status": "ok"}
 
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+# ---------------------------------------------------------------------------
+# Trade log (closed trades)
+# ---------------------------------------------------------------------------
 @router.post("/api/trade-log")
-async def get_trade_log(
-    email: str = Form(...),
-):
-
-    user = users_collection.find_one({"email": email})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    binance_creds = user.get("binance")
-    if not binance_creds or not binance_creds.get("apiKey"):
-        raise HTTPException(status_code=400, detail="Binance API keys not configured")
-
-    apiSecret = binance_creds.get("apiSecret")
-    decrypted_secret = fernet.decrypt(apiSecret.encode()).decode()
+def get_trade_log(email: str = Form(...)):
+    exchange = get_user_exchange(email)
 
     try:
-        exchange = ccxt.binance({
-            'apiKey': binance_creds.get("apiKey"),
-            'secret': decrypted_secret,
-            'enableRateLimit': True,
-            'options': {'defaultType': 'future'},
-        })
-
-        if binance_creds.get("demo"):
-            exchange.enable_demo_trading(True)
-
-        symbol_list = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]  # fixed internally, frontend doesn't need to send this
+        symbol_list = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
         all_trades = []
 
         for sym in symbol_list:
@@ -189,7 +178,7 @@ async def get_trade_log(
             if not fills:
                 continue
 
-            fills.sort(key=lambda t: t['timestamp'])
+            fills.sort(key=lambda t: t["timestamp"])
 
             position_qty = 0.0
             entry_notional = 0.0
@@ -197,56 +186,74 @@ async def get_trade_log(
             closed_trades = []
 
             for f in fills:
-                qty = f['amount']
-                price = f['price']
-                side = f['side']
-                realized_pnl = float(f.get('info', {}).get('realizedPnl', 0) or 0)
-                signed_qty = qty if side == 'buy' else -qty
+                qty = f["amount"]
+                price = f["price"]
+                side = f["side"]
+                realized_pnl = float((f.get("info") or {}).get("realizedPnl", 0) or 0)
+                signed_qty = qty if side == "buy" else -qty
 
+                # Opening a fresh position
                 if position_qty == 0:
-                    open_side = 'BUY' if side == 'buy' else 'SELL'
+                    open_side = "BUY" if side == "buy" else "SELL"
                     entry_notional = qty * price
                     position_qty = signed_qty
                     continue
 
-                same_direction = (position_qty > 0 and side == 'buy') or (position_qty < 0 and side == 'sell')
+                same_direction = (position_qty > 0 and side == "buy") or (
+                    position_qty < 0 and side == "sell"
+                )
 
+                # Adding to the position
                 if same_direction:
                     entry_notional += qty * price
                     position_qty += signed_qty
-                else:
-                    closing_qty = min(qty, abs(position_qty))
-                    avg_entry_price = entry_notional / abs(position_qty) if position_qty != 0 else price
-                    roi_pct = (realized_pnl / (avg_entry_price * closing_qty)) * 100 if avg_entry_price and closing_qty else 0
+                    continue
 
-                    closed_trades.append({
-                        "symbol": sym,
-                        "side": open_side,
-                        "entryPrice": round(avg_entry_price, 4),
-                        "exitPrice": round(price, 4),
-                        "qty": round(closing_qty, 6),
-                        "pnl": round(realized_pnl, 2),
-                        "roi": round(roi_pct, 2),
-                        "closedAt": f['timestamp'],
-                    })
+                # Reducing / closing / flipping the position
+                closing_qty = min(qty, abs(position_qty))
+                avg_entry_price = (
+                    entry_notional / abs(position_qty) if position_qty != 0 else price
+                )
+                roi_pct = (
+                    (realized_pnl / (avg_entry_price * closing_qty)) * 100
+                    if avg_entry_price and closing_qty
+                    else 0
+                )
 
-                    position_qty += signed_qty
-                    entry_notional = entry_notional * (abs(position_qty) / (abs(position_qty) + closing_qty)) if position_qty != 0 else 0
+                closed_trades.append({
+                    "symbol": sym,
+                    "side": open_side,
+                    "entryPrice": round(avg_entry_price, 4),
+                    "exitPrice": round(price, 4),
+                    "qty": round(closing_qty, 6),
+                    "pnl": round(realized_pnl, 2),
+                    "roi": round(roi_pct, 2),
+                    "closedAt": f["timestamp"],
+                })
 
-                    if position_qty != 0 and ((position_qty > 0) != (open_side == 'BUY')):
-                        open_side = 'BUY' if position_qty > 0 else 'SELL'
-                        entry_notional = abs(position_qty) * price
+                position_qty += signed_qty
+                entry_notional = (
+                    entry_notional * (abs(position_qty) / (abs(position_qty) + closing_qty))
+                    if position_qty != 0
+                    else 0
+                )
+
+                # Position flipped direction
+                if position_qty != 0 and ((position_qty > 0) != (open_side == "BUY")):
+                    open_side = "BUY" if position_qty > 0 else "SELL"
+                    entry_notional = abs(position_qty) * price
 
             all_trades.extend(closed_trades)
 
-        all_trades.sort(key=lambda t: t['closedAt'], reverse=True)
-        all_trades = all_trades[:30]
+        all_trades.sort(key=lambda t: t["closedAt"], reverse=True)
 
         return {
             "status": "success",
-            "trades": all_trades,
+            "trades": all_trades[:30],
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         print(traceback.format_exc())
         raise HTTPException(status_code=500, detail=f"Exchange error: {str(e)}")

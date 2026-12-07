@@ -13,8 +13,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 
-const SERVER_IP = "15.207.254.109";
-const API_BASE = "https://richacle.onrender.com";
+const SERVER_IP = "65.0.20.94";
+const API_BASE = "https://api.richacle.com";
 
 // 👇 put YOUR Binance referral link here
 const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";

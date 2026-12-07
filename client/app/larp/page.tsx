@@ -1172,7 +1172,7 @@ const ModelPicker = memo(function ModelPicker({
   );
 });
 
-const AGENT_RE = /\/trade-setup-agent/i;
+const AGENT_RE = /\Start Trade Setup/i;
 
 const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
   <svg
@@ -1195,7 +1195,7 @@ const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; cla
 
 /* ───────────────────────── DEMO CONFIG ───────────────────────── */
 
-const DEMO_PROMPT = "/trade-setup-agent";
+const DEMO_PROMPT = "Start Trade Setup";
 const DEMO_TICKS_PER_CANDLE = 10;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -2012,8 +2012,8 @@ const hi = Math.max(adverseLimit, favorableLimit);
                         "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
                         msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
                       )}>
-                       {msg.content.split(/(\/trade-setup-agent)/gi).map((part, i) =>
-  /^\/trade-setup-agent$/i.test(part) ? (
+                       {msg.content.split(/(\Start Trade Setup)/gi).map((part, i) =>
+  /^\Start Trade Setup$/i.test(part) ? (
     <span key={i} className="font-bold pulse">{part}</span>
   ) : (
     <span key={i}>{part}</span>
@@ -2090,8 +2090,8 @@ const hi = Math.max(adverseLimit, favorableLimit);
                         className="absolute inset-0 w-full text-[14px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
                         style={{ fontFamily: "inherit", lineHeight: "inherit" }}
                       >
-                       {prompt.split(/(\/trade-setup-agent)/gi).map((part, i) =>
-  /^\/trade-setup-agent$/i.test(part) ? (
+                       {prompt.split(/(\Start Trade Setup)/gi).map((part, i) =>
+  /^\Start Trade Setup$/i.test(part) ? (
     <span key={i} className="font-bold pulse">{part}</span>
   ) : (
     <span key={i} className="text-white">{part}</span>
@@ -2127,7 +2127,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
                           />
                           {showModeMenu && (
                             <div className="absolute bottom-12 left-0 bg-[#141414] rounded-lg p-1 overflow-hidden z-50 min-w-[150px] shadow-xl">
-                              {["/trade-setup-agent"].map((mode) => (
+                              {["Start Trade Setup"].map((mode) => (
   <button
     key={mode}
     onClick={() => insertMode(mode)}
