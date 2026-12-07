@@ -107,11 +107,14 @@ async def execute_trade(
         await client.load_markets()
         
         # 3. Setup Leverage
-        formatted_symbol = symbol.upper() # Ensure it's BTC/USDT
+        formatted_symbol = symbol.upper()
+        if ":" not in formatted_symbol:
+            quote = formatted_symbol.split("/")[1]
+            formatted_symbol = f"{formatted_symbol}:{quote}"   # BTC/USDT -> BTC/USDT:USDT
         await client.set_leverage(leverage, formatted_symbol)
 
         # 4. Calculate Quantity with Correct Precision
-        price = await get_live_price(symbol)
+        price = await get_live_price(formatted_symbol)
         if not price: raise Exception("Could not fetch live price for calculation")
         
         raw_quantity = (amount * leverage) / price
@@ -187,7 +190,13 @@ async def close_position(email: str = Form(...), symbol: str = Form(...)):
 
     try:
         formatted_symbol = symbol.upper()
-        binance_symbol = formatted_symbol.replace("/", "")  # BTC/USDT → BTCUSDT
+        binance_symbol = formatted_symbol.replace("/", "").split(":")[0]   # BTCUSDT
+
+        if ":" not in formatted_symbol:
+            quote = formatted_symbol.split("/")[1]
+            formatted_symbol = f"{formatted_symbol}:{quote}"               # BTC/USDT:USDT
+
+        await client.load_markets()   # add this too
 
         # 1. Fetch position (your working approach — unchanged)
         balance = await client.fetch_balance()
