@@ -492,7 +492,7 @@ export default function Hero() {
               href="/dashboard"
               className="inline-flex w-full items-center justify-center rounded-full bg-white/10 px-6 py-3 text-sm font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20 sm:px-8 sm:text-base"
             >
-              Free credits
+              Trade now
             </Link>
           </motion.div>
         </motion.div>
