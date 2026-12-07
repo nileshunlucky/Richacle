@@ -1,12 +1,10 @@
+import asyncio
+from collections import defaultdict
+import logging
 import os
 import re
-import json
-import uuid
 import time
-import asyncio
-import logging
 import traceback
-from datetime import datetime, timezone
 
 from dotenv import load_dotenv
 
@@ -15,14 +13,14 @@ load_dotenv()  # must run BEFORE any os.getenv() below
 import boto3
 import ccxt.async_support as ccxt
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Form, HTTPException, File, UploadFile
+from fastapi import APIRouter, Form, HTTPException
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from db import users_collection
 
 # ----------------------------------------------------------------------------
-# Logging  (shows in: docker logs -f --tail 100 <container>)
+# Logging (shows in: docker logs -f --tail 100 <container>)
 # ----------------------------------------------------------------------------
 logging.basicConfig(
     level=logging.INFO,
@@ -45,10 +43,12 @@ router = APIRouter()
 openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 MASTER_KEY = os.getenv("MASTER_KEY")
-fernet = Fernet(MASTER_KEY)
+if not MASTER_KEY:
+    raise RuntimeError("MASTER_KEY is not set in environment variables.")
+fernet = Fernet(MASTER_KEY.encode() if isinstance(MASTER_KEY, str) else MASTER_KEY)
 
-# Public (no keys) exchange, only used for prices by other parts of the app
-exchange = ccxt.binance({"options": {"defaultType": "future"}})
+REQUEST_TIMEOUT_MS = 15000
+ASYNC_STEP_TIMEOUT_SEC = 25.0
 
 
 class CryptoPrediction(BaseModel):
@@ -58,17 +58,46 @@ class CryptoPrediction(BaseModel):
     take_profit: float = Field(description="Target price calculated with 1:3 Risk-to-Reward.")
     stop_loss: float = Field(description="Stop loss price calculated to protect capital.")
     confidence: int = Field(description="Accuracy score between 0 and 100 representing prediction certainty.")
-    research_summary: str = Field(description="Short 3-4 sentence research summary of the asset: current trend, key support/resistance, momentum, and why this setup was chosen.")
+    research_summary: str = Field(
+        description="Short 3-4 sentence research summary of the asset: current trend, key support/resistance, momentum, and why this setup was chosen."
+    )
+
+
+async def _run_step(coro, step_name: str, timeout: float = ASYNC_STEP_TIMEOUT_SEC):
+    """Runs an async exchange step with a hard timeout so requests never hang."""
+    try:
+        return await asyncio.wait_for(coro, timeout=timeout)
+    except asyncio.TimeoutError:
+        raise TimeoutError(f"Timed out during '{step_name}' after {timeout:.0f}s.")
+
+
+def _build_exchange(api_key: str | None = None, secret: str | None = None) -> ccxt.binance:
+    """Creates a CCXT Binance USDT-M futures async client with safe timeouts."""
+    config = {
+        "enableRateLimit": True,
+        "timeout": REQUEST_TIMEOUT_MS,
+        "options": {
+            "defaultType": "future",
+            "adjustForTimeDifference": True,
+        },
+    }
+    if api_key and secret:
+        config["apiKey"] = api_key
+        config["secret"] = secret
+    return ccxt.binance(config)
 
 
 async def get_live_price(symbol: str):
     """Fetches real-time price from Binance using CCXT (public client)."""
+    pub = _build_exchange()
     try:
-        ticker = await exchange.fetch_ticker(symbol)
-        return ticker["last"]
+        ticker = await _run_step(pub.fetch_ticker(to_futures_symbol(symbol)), "fetch_ticker", timeout=10.0)
+        return ticker.get("last")
     except Exception as e:
         log.error("CCXT error fetching price for %s: %s", symbol, e)
         return None
+    finally:
+        await pub.close()
 
 
 # ----------------------------------------------------------------------------
@@ -116,9 +145,9 @@ def to_futures_symbol(symbol: str) -> str:
     return f"{s}:{s.split('/')[1]}"
 
 
-def get_user_client(email: str) -> ccxt.binance:
-    """Builds an authenticated Binance futures client for a user."""
-    user = users_collection.find_one({"email": email})
+async def get_user_client(email: str) -> ccxt.binance:
+    """Builds an authenticated Binance futures client for a user without blocking the event loop."""
+    user = await asyncio.to_thread(users_collection.find_one, {"email": email})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
@@ -134,52 +163,60 @@ def get_user_client(email: str) -> ccxt.binance:
         log.error("Failed to decrypt API secret for %s", email)
         raise HTTPException(status_code=500, detail="Failed to decrypt API secret.")
 
-    return ccxt.binance({
-        "apiKey": api_key,
-        "secret": secret,
-        "enableRateLimit": True,
-        "options": {
-            "defaultType": "future",
-            "adjustForTimeDifference": True,
-        },
-    })
+    return _build_exchange(api_key=api_key, secret=secret)
 
 
-async def place_algo_exit(client, binance_symbol: str, side: str, order_type: str, trigger_price: str):
+async def place_algo_exit(
+    client: ccxt.binance,
+    binance_symbol: str,
+    side: str,
+    order_type: str,
+    trigger_price: str,
+):
     """
-    Places TP / SL through Binance's Algo Order API
-    (conditional orders no longer work on the normal order endpoint).
-    closePosition=true closes the whole position, so no quantity is needed.
+    Places TP / SL through Binance's Algo Order API.
+    closePosition='true' closes the full position without needing a quantity.
     """
-    res = await client.fapiPrivatePostAlgoOrder({
-        "algoType": "CONDITIONAL",
-        "symbol": binance_symbol,
-        "side": side.upper(),
-        "type": order_type,
-        "triggerPrice": trigger_price,
-        "closePosition": "true",
-        "workingType": "MARK_PRICE",
-    })
-    algo_id = res.get("algoId")
+    res = await _run_step(
+        client.fapiPrivatePostAlgoOrder({
+            "algoType": "CONDITIONAL",
+            "symbol": binance_symbol,
+            "side": side.upper(),
+            "type": order_type,
+            "triggerPrice": str(trigger_price),
+            "closePosition": "true",
+            "workingType": "MARK_PRICE",
+        }),
+        f"place_algo_exit:{order_type}",
+    )
+    algo_id = res.get("algoId") if isinstance(res, dict) else None
     if not algo_id:
-        raise Exception(f"Algo order returned no id: {res}")
+        raise RuntimeError(f"Algo order returned no id: {res}")
     return algo_id
 
 
-async def cancel_algo_orders(client, binance_symbol: str, only_ids=None):
+async def cancel_algo_orders(client: ccxt.binance, binance_symbol: str, only_ids=None) -> int:
     """Cancels open algo (TP/SL) orders for a symbol. Never raises."""
     cancelled = 0
     try:
-        if only_ids:
+        if only_ids is not None:
             ids = list(only_ids)
         else:
-            resp = await client.fapiPrivateGetOpenAlgoOrders({"symbol": binance_symbol})
-            orders = resp if isinstance(resp, list) else resp.get("orders", [])
+            resp = await _run_step(
+                client.fapiPrivateGetOpenAlgoOrders({"symbol": binance_symbol}),
+                "get_open_algo_orders",
+                timeout=10.0,
+            )
+            orders = resp if isinstance(resp, list) else (resp or {}).get("orders", [])
             ids = [o.get("algoId") for o in orders if o.get("algoId")]
 
         for algo_id in ids:
             try:
-                await client.fapiPrivateDeleteAlgoOrder({"algoId": algo_id})
+                await _run_step(
+                    client.fapiPrivateDeleteAlgoOrder({"algoId": algo_id}),
+                    f"cancel_algo_order:{algo_id}",
+                    timeout=10.0,
+                )
                 cancelled += 1
                 log.info("[algo] cancelled algoId=%s", algo_id)
             except Exception as e:
@@ -189,8 +226,8 @@ async def cancel_algo_orders(client, binance_symbol: str, only_ids=None):
     return cancelled
 
 
-# Stops double-clicks from opening several positions at once
-_trades_in_flight: set = set()
+# Per-user locks prevent duplicate simultaneous trades per account
+_user_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 
 # ----------------------------------------------------------------------------
@@ -198,11 +235,15 @@ _trades_in_flight: set = set()
 # ----------------------------------------------------------------------------
 @router.post("/api/clear-memory")
 async def clear_memory(email: str = Form(...)):
-    user = users_collection.find_one({"email": email})
+    user = await asyncio.to_thread(users_collection.find_one, {"email": email})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    users_collection.update_one({"email": email}, {"$set": {"history": []}})
+    await asyncio.to_thread(
+        users_collection.update_one,
+        {"email": email},
+        {"$set": {"history": []}},
+    )
     return {"status": "success", "message": "Memory cleared."}
 
 
@@ -217,118 +258,132 @@ async def execute_trade(
     sl: float = Form(...),
 ):
     t0 = time.time()
-    log.info("[execute-trade] START email=%s symbol=%s side=%s lev=%s amount=%s tp=%s sl=%s",
-             email, symbol, side, leverage, amount, tp, sl)
+    log.info(
+        "[execute-trade] START email=%s symbol=%s side=%s lev=%s amount=%s tp=%s sl=%s",
+        email, symbol, side, leverage, amount, tp, sl,
+    )
 
-    if email in _trades_in_flight:
+    lock = _user_locks[email]
+    if lock.locked():
         raise HTTPException(status_code=429, detail="A trade is already being processed. Please wait.")
-    _trades_in_flight.add(email)
 
-    client = None
-    try:
-        client = get_user_client(email)
-
-        # ---- basic input checks ----
-        if amount <= 0:
-            raise ValueError("Amount must be greater than 0.")
-        if not 1 <= leverage <= 125:
-            raise ValueError("Leverage must be between 1 and 125.")
-        if side.upper() not in ("BUY", "SELL"):
-            raise ValueError("Side must be BUY or SELL.")
-
-        await client.load_markets()
-
-        formatted_symbol = to_futures_symbol(symbol)
-        if formatted_symbol not in client.markets:
-            raise ValueError(f"{formatted_symbol} is not a Binance USDT-M futures market.")
-
-        market = client.market(formatted_symbol)
-        binance_symbol = market["id"]  # BTCUSDT
-        is_buy = side.upper() == "BUY"
-        order_side = "buy" if is_buy else "sell"
-        exit_side = "sell" if is_buy else "buy"
-
-        # ---- live price + TP/SL sanity ----
-        ticker = await client.fetch_ticker(formatted_symbol)
-        price = ticker.get("last")
-        if not price:
-            raise ValueError("Could not fetch live price.")
-
-        if is_buy and not (sl < price < tp):
-            raise ValueError(f"For BUY: stop loss < price ({price}) < take profit.")
-        if not is_buy and not (tp < price < sl):
-            raise ValueError(f"For SELL: take profit < price ({price}) < stop loss.")
-
-        # ---- quantity + minimums ----
-        raw_qty = (amount * leverage) / price
-        quantity = float(client.amount_to_precision(formatted_symbol, raw_qty))
-        limits = market.get("limits", {})
-        min_qty = (limits.get("amount", {}) or {}).get("min") or 0
-        min_cost = (limits.get("cost", {}) or {}).get("min") or 0
-        notional = quantity * price
-
-        log.info("[execute-trade] %s price=%s raw_qty=%s qty=%s notional=%.2f min_qty=%s min_cost=%s",
-                 formatted_symbol, price, raw_qty, quantity, notional, min_qty, min_cost)
-
-        if quantity <= 0 or quantity < min_qty:
-            raise ValueError(f"Quantity {quantity} is below the minimum {min_qty}. Increase amount or leverage.")
-        if notional < min_cost:
-            raise ValueError(f"Order value ${notional:.2f} is below the minimum ${min_cost}. Increase amount or leverage.")
-
-        tp_price = client.price_to_precision(formatted_symbol, tp)
-        sl_price = client.price_to_precision(formatted_symbol, sl)
-
-        # ---- leverage ----
-        await client.set_leverage(leverage, formatted_symbol)
-        log.info("[execute-trade] leverage set to %sx", leverage)
-
-        # ---- entry ----
-        main_order = await client.create_market_order(formatted_symbol, order_side, quantity)
-        fill_price = main_order.get("average") or main_order.get("price") or price
-        log.info("[execute-trade] entry filled id=%s price=%s", main_order.get("id"), fill_price)
-
-        # ---- TP / SL (algo API) with rollback ----
-        algo_ids = []
+    async with lock:
+        client = None
         try:
-            algo_ids.append(await place_algo_exit(client, binance_symbol, exit_side, "TAKE_PROFIT_MARKET", tp_price))
-            algo_ids.append(await place_algo_exit(client, binance_symbol, exit_side, "STOP_MARKET", sl_price))
-            log.info("[execute-trade] TP/SL placed algoIds=%s", algo_ids)
-        except Exception as exit_err:
-            log.error("[execute-trade] TP/SL FAILED: %s\n%s", exit_err, traceback.format_exc())
-            reason = explain_binance_error(exit_err)
+            client = await get_user_client(email)
 
-            # remove any exit that was placed, then close the entry so the user is never unprotected
-            await cancel_algo_orders(client, binance_symbol, only_ids=algo_ids)
+            if amount <= 0:
+                raise ValueError("Amount must be greater than 0.")
+            if not 1 <= leverage <= 125:
+                raise ValueError("Leverage must be between 1 and 125.")
+            if side.upper() not in ("BUY", "SELL"):
+                raise ValueError("Side must be BUY or SELL.")
+            if tp <= 0 or sl <= 0:
+                raise ValueError("Take profit and stop loss must be greater than 0.")
+
+            await _run_step(client.load_markets(), "load_markets")
+
+            formatted_symbol = to_futures_symbol(symbol)
+            if formatted_symbol not in client.markets:
+                raise ValueError(f"{formatted_symbol} is not a Binance USDT-M futures market.")
+
+            market = client.market(formatted_symbol)
+            binance_symbol = market["id"]
+            is_buy = side.upper() == "BUY"
+            order_side = "buy" if is_buy else "sell"
+            exit_side = "sell" if is_buy else "buy"
+
+            ticker = await _run_step(client.fetch_ticker(formatted_symbol), "fetch_ticker")
+            price = ticker.get("last")
+            if not price or price <= 0:
+                raise ValueError("Could not fetch valid live price.")
+
+            if is_buy and not (sl < price < tp):
+                raise ValueError(f"For BUY: stop loss ({sl}) < price ({price}) < take profit ({tp}).")
+            if not is_buy and not (tp < price < sl):
+                raise ValueError(f"For SELL: take profit ({tp}) < price ({price}) < stop loss ({sl}).")
+
+            raw_qty = (amount * leverage) / price
+            quantity = float(client.amount_to_precision(formatted_symbol, raw_qty))
+            limits = market.get("limits", {})
+            min_qty = (limits.get("amount", {}) or {}).get("min") or 0
+            min_cost = (limits.get("cost", {}) or {}).get("min") or 0
+            notional = quantity * price
+
+            log.info(
+                "[execute-trade] %s price=%s raw_qty=%s qty=%s notional=%.2f min_qty=%s min_cost=%s",
+                formatted_symbol, price, raw_qty, quantity, notional, min_qty, min_cost,
+            )
+
+            if quantity <= 0 or quantity < min_qty:
+                raise ValueError(f"Quantity {quantity} is below minimum {min_qty}. Increase amount or leverage.")
+            if notional < min_cost:
+                raise ValueError(f"Order value ${notional:.2f} is below minimum ${min_cost:.2f}. Increase amount or leverage.")
+
+            tp_price = client.price_to_precision(formatted_symbol, tp)
+            sl_price = client.price_to_precision(formatted_symbol, sl)
+
+            await _run_step(client.set_leverage(leverage, formatted_symbol), "set_leverage")
+            log.info("[execute-trade] leverage set to %sx", leverage)
+
+            main_order = await _run_step(
+                client.create_market_order(formatted_symbol, order_side, quantity),
+                "create_market_order",
+            )
+            fill_price = main_order.get("average") or main_order.get("price") or price
+            log.info("[execute-trade] entry filled id=%s price=%s", main_order.get("id"), fill_price)
+
+            algo_ids = []
             try:
-                await client.create_market_order(
-                    formatted_symbol, exit_side, quantity, params={"reduceOnly": True}
+                algo_ids.append(
+                    await place_algo_exit(client, binance_symbol, exit_side, "TAKE_PROFIT_MARKET", tp_price)
                 )
-            except Exception as close_err:
-                log.critical("[execute-trade] AUTO-CLOSE FAILED for %s: %s", formatted_symbol, close_err)
-                raise Exception(
-                    f"TP/SL failed ({reason}) AND auto-close failed. "
-                    f"CLOSE {formatted_symbol} MANUALLY on Binance."
+                algo_ids.append(
+                    await place_algo_exit(client, binance_symbol, exit_side, "STOP_MARKET", sl_price)
                 )
-            raise Exception(f"TP/SL failed: {reason} The entry was closed again for safety.")
+                log.info("[execute-trade] TP/SL placed algoIds=%s", algo_ids)
+            except Exception as exit_err:
+                log.error("[execute-trade] TP/SL FAILED: %s\n%s", exit_err, traceback.format_exc())
+                reason = explain_binance_error(exit_err)
 
-        log.info("[execute-trade] DONE in %.2fs", time.time() - t0)
-        return {
-            "status": "success",
-            "entryPrice": fill_price,
-            "orderId": main_order["id"],
-            "tpId": algo_ids[0],
-            "slId": algo_ids[1],
-        }
+                await cancel_algo_orders(client, binance_symbol, only_ids=algo_ids)
+                try:
+                    await _run_step(
+                        client.create_market_order(
+                            formatted_symbol, exit_side, quantity, params={"reduceOnly": True}
+                        ),
+                        "rollback_close_position",
+                    )
+                except Exception as close_err:
+                    log.critical("[execute-trade] AUTO-CLOSE FAILED for %s: %s", formatted_symbol, close_err)
+                    raise RuntimeError(
+                        f"TP/SL failed ({reason}) AND auto-close failed. "
+                        f"Close {formatted_symbol} manually on Binance."
+                    )
+                raise RuntimeError(f"TP/SL failed: {reason} Entry position was closed for safety.")
 
-    except HTTPException:
-        raise
-    except Exception as e:
-        log.error("[execute-trade] ERROR: %s\n%s", e, traceback.format_exc())
-        raise HTTPException(status_code=400, detail=explain_binance_error(e))
-    finally:
-        _trades_in_flight.discard(email)
-        if client:
-            await client.close()
+            elapsed = round(time.time() - t0, 2)
+            log.info("[execute-trade] DONE in %.2fs", elapsed)
+            return {
+                "status": "success",
+                "entryPrice": fill_price,
+                "orderId": main_order.get("id"),
+                "tpId": algo_ids[0],
+                "slId": algo_ids[1],
+                "elapsedSec": elapsed,
+            }
+
+        except HTTPException:
+            raise
+        except Exception as e:
+            log.error("[execute-trade] ERROR: %s\n%s", e, traceback.format_exc())
+            raise HTTPException(status_code=400, detail=explain_binance_error(e))
+        finally:
+            if client:
+                try:
+                    await asyncio.wait_for(client.close(), timeout=5.0)
+                except Exception as close_err:
+                    log.warning("[execute-trade] client.close() warning: %s", close_err)
 
 
 @router.post("/api/close-position")
@@ -337,42 +392,44 @@ async def close_position(email: str = Form(...), symbol: str = Form(...)):
 
     client = None
     try:
-        client = get_user_client(email)
-        await client.load_markets()
+        client = await get_user_client(email)
+        await _run_step(client.load_markets(), "load_markets")
 
         formatted_symbol = to_futures_symbol(symbol)
         if formatted_symbol not in client.markets:
             raise ValueError(f"{formatted_symbol} is not a Binance USDT-M futures market.")
-        binance_symbol = client.market(formatted_symbol)["id"]  # BTCUSDT
+        binance_symbol = client.market(formatted_symbol)["id"]
 
-        # 1. Find the open position
-        balance = await client.fetch_balance()
-        positions = balance["info"]["positions"]
-        active_pos = next((p for p in positions if p["symbol"] == binance_symbol), None)
+        balance = await _run_step(client.fetch_balance(), "fetch_balance")
+        positions = (balance or {}).get("info", {}).get("positions", [])
+        active_pos = next((p for p in positions if p.get("symbol") == binance_symbol), None)
 
-        if not active_pos or float(active_pos["positionAmt"]) == 0:
+        pos_amt = float(active_pos["positionAmt"]) if active_pos and active_pos.get("positionAmt") else 0.0
+        if pos_amt == 0.0:
             log.info("[close-position] no active position for %s", formatted_symbol)
             return {"status": "error", "message": f"No active position found for {formatted_symbol}"}
 
-        pos_amount = float(active_pos["positionAmt"])
-        side = "sell" if pos_amount > 0 else "buy"
-        abs_amount = abs(pos_amount)
+        side = "sell" if pos_amt > 0 else "buy"
+        abs_amount = abs(pos_amt)
 
-        # 2. Cancel TP/SL (algo orders)
         cancelled = await cancel_algo_orders(client, binance_symbol)
         log.info("[close-position] cancelled %s algo orders", cancelled)
 
-        # 3. Close the position
-        close_order = await client.create_market_order(
-            formatted_symbol, side, abs_amount, params={"reduceOnly": True}
+        close_order = await _run_step(
+            client.create_market_order(
+                formatted_symbol, side, abs_amount, params={"reduceOnly": True}
+            ),
+            "close_position_market_order",
         )
-        log.info("[close-position] closed %s amount=%s orderId=%s",
-                 formatted_symbol, abs_amount, close_order.get("id"))
+        log.info(
+            "[close-position] closed %s amount=%s orderId=%s",
+            formatted_symbol, abs_amount, close_order.get("id"),
+        )
 
         return {
             "status": "success",
             "message": f"Closed {formatted_symbol} position of {abs_amount}",
-            "orderId": close_order["id"],
+            "orderId": close_order.get("id"),
         }
 
     except HTTPException:
@@ -382,4 +439,7 @@ async def close_position(email: str = Form(...), symbol: str = Form(...)):
         raise HTTPException(status_code=400, detail=explain_binance_error(e))
     finally:
         if client:
-            await client.close()
+            try:
+                await asyncio.wait_for(client.close(), timeout=5.0)
+            except Exception as close_err:
+                log.warning("[close-position] client.close() warning: %s", close_err)
