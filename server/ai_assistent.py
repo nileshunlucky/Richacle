@@ -361,10 +361,27 @@ async def clear_memory(email: str = Form(...)):
     users_collection.update_one({"email": email}, {"$set": {"history": []}})
     return {"status": "success", "message": "Memory cleared."}
 
+async def place_conditional_order(client, formatted_symbol: str, entry_side: str,
+                                  order_type: str, trigger_price: str, hedge: bool) -> dict:
+    """
+    Place a TP or SL on Binance USD-M Futures through the Algo Order API.
+    order_type: 'TAKE_PROFIT_MARKET' or 'STOP_MARKET'.
+    closePosition=true closes the whole position when triggered (no quantity needed).
+    """
+    params = {
+        "symbol": to_binance_symbol(formatted_symbol),
+        "side": "SELL" if entry_side == "buy" else "BUY",   # opposite of entry
+        "type": order_type,
+        "algoType": "CONDITIONAL",
+        "triggerPrice": trigger_price,
+        "workingType": "MARK_PRICE",
+        "closePosition": "true",
+    }
+    if hedge:
+        params["positionSide"] = "LONG" if entry_side == "buy" else "SHORT"
+    return await client.fapiPrivatePostAlgoOrder(params)
 
-# ---------------------------------------------------------------------------
-# Execute trade (market entry + TP + SL, with safety checks)
-# ---------------------------------------------------------------------------
+
 @router.post("/api/execute-trade")
 async def execute_trade(
     email: str = Form(...),
@@ -375,7 +392,7 @@ async def execute_trade(
     tp: float = Form(...),
     sl: float = Form(...),
 ):
-    # ---- 1. Validate input before touching Binance ----
+    # 1. Validate input
     side_u = side.strip().upper()
     if side_u not in ("BUY", "SELL"):
         raise HTTPException(status_code=400, detail="Side must be BUY or SELL")
@@ -384,144 +401,99 @@ async def execute_trade(
     if amount <= 0 or tp <= 0 or sl <= 0:
         raise HTTPException(status_code=400, detail="Amount, TP and SL must be greater than 0")
     try:
-        formatted_symbol = to_futures_symbol(symbol)  # e.g. BTC/USDT:USDT
+        sym = to_futures_symbol(symbol)  # BTC/USDT:USDT
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    order_side = "buy" if side_u == "BUY" else "sell"
-    exit_side = "sell" if order_side == "buy" else "buy"
-
+    entry_side = side_u.lower()  # 'buy' / 'sell'
     client = get_user_client(email)
     entry_filled = False
-    quantity = 0.0
-    hedge = False
 
     try:
-        # ---- 2. Market info + live price ----
         await client.load_markets()
-        if formatted_symbol not in client.markets:
-            raise HTTPException(status_code=400, detail=f"{formatted_symbol} is not available on Binance Futures")
-        market = client.market(formatted_symbol)
+        if sym not in client.markets:
+            raise HTTPException(status_code=400, detail=f"{sym} is not available on Binance Futures")
+        market = client.market(sym)
 
-        price = await get_live_price(formatted_symbol)
+        # 2. Live price + TP/SL sanity
+        price = await get_live_price(sym)
         if not price:
-            raise HTTPException(status_code=502, detail="Could not fetch live price for calculation")
+            raise HTTPException(status_code=502, detail="Could not fetch live price")
 
-        # ---- 3. TP / SL must be on the correct side of the price ----
-        if order_side == "buy" and not (sl < price < tp):
-            raise HTTPException(
-                status_code=400,
-                detail=f"For a BUY, stop loss must be below and take profit above the current price ({price}).",
-            )
-        if order_side == "sell" and not (tp < price < sl):
-            raise HTTPException(
-                status_code=400,
-                detail=f"For a SELL, take profit must be below and stop loss above the current price ({price}).",
-            )
+        if entry_side == "buy" and not (sl < price < tp):
+            raise HTTPException(status_code=400,
+                detail=f"For a BUY, SL must be below and TP above the current price ({price}).")
+        if entry_side == "sell" and not (tp < price < sl):
+            raise HTTPException(status_code=400,
+                detail=f"For a SELL, TP must be below and SL above the current price ({price}).")
 
-        # ---- 4. Balance check ----
+        # 3. Balance
         balance = await client.fetch_balance()
         free_usdt = float((balance.get("USDT") or {}).get("free") or 0)
         if amount > free_usdt:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Insufficient balance. Available: ${free_usdt:,.2f} USDT, requested margin: ${amount:,.2f}.",
-            )
+            raise HTTPException(status_code=400,
+                detail=f"Insufficient balance. Available: ${free_usdt:,.2f}, requested: ${amount:,.2f}.")
 
-        # ---- 5. Minimum size checks (before amount_to_precision, which throws) ----
+        # 4. Quantity + minimum size
         limits = market.get("limits") or {}
         min_qty = float((limits.get("amount") or {}).get("min") or 0)
         min_cost = float((limits.get("cost") or {}).get("min") or 0)
         min_position = max(min_qty * price, min_cost)
 
-        position_value = amount * leverage
-        raw_quantity = position_value / price
-
-        if raw_quantity < min_qty or position_value < min_cost:
-            raise order_too_small(formatted_symbol, leverage, min_position)
-
-        quantity = float(client.amount_to_precision(formatted_symbol, raw_quantity))
+        quantity = float(client.amount_to_precision(sym, (amount * leverage) / price))
         if quantity <= 0 or quantity < min_qty or quantity * price < min_cost:
-            raise order_too_small(formatted_symbol, leverage, min_position)
+            raise order_too_small(sym, leverage, min_position)
 
-        # ---- 6. Position mode + leverage ----
+        # 5. Position mode + leverage
         hedge = await is_hedge_mode(client)
-        await client.set_leverage(leverage, formatted_symbol)
+        await client.set_leverage(leverage, sym)
 
-        # ---- 7. Entry order ----
-        main_order = await client.create_market_order(
-            formatted_symbol, order_side, quantity, params=entry_params(hedge, order_side)
+        # 6. Market entry
+        entry = await client.create_market_order(
+            sym, entry_side, quantity, params=entry_params(hedge, entry_side)
         )
         entry_filled = True
+        filled_qty = float(entry.get("filled") or 0) or quantity
+        fill_price = entry.get("average") or entry.get("price") or price
 
-        filled_qty = float(main_order.get("filled") or 0) or quantity
-        actual_fill_price = main_order.get("average") or main_order.get("price")
-        if not actual_fill_price:
-            try:
-                fetched = await client.fetch_order(main_order["id"], formatted_symbol)
-                actual_fill_price = fetched.get("average") or fetched.get("price")
-            except Exception as e:
-                print(f"[execute-trade] could not fetch fill price: {e}")
-
-        # ---- 8. TP + SL (if either fails, close the position) ----
-        tp_price = float(client.price_to_precision(formatted_symbol, tp))
-        sl_price = float(client.price_to_precision(formatted_symbol, sl))
-        protect_params = {**exit_params(hedge, order_side), "workingType": "MARK_PRICE"}
-
+        # 7. TP + SL via Algo Order API (if it fails, close the position)
+        tp_str = client.price_to_precision(sym, tp)
+        sl_str = client.price_to_precision(sym, sl)
         try:
-            tp_order = await client.create_order(
-                symbol=formatted_symbol,
-                type="TAKE_PROFIT_MARKET",
-                side=exit_side,
-                amount=filled_qty,
-                params={**protect_params, "stopPrice": tp_price},
-            )
-            sl_order = await client.create_order(
-                symbol=formatted_symbol,
-                type="STOP_MARKET",
-                side=exit_side,
-                amount=filled_qty,
-                params={**protect_params, "stopPrice": sl_price},
-            )
+            tp_order = await place_conditional_order(client, sym, entry_side, "TAKE_PROFIT_MARKET", tp_str, hedge)
+            sl_order = await place_conditional_order(client, sym, entry_side, "STOP_MARKET", sl_str, hedge)
         except Exception as protect_err:
             print(traceback.format_exc())
-            closed = await emergency_close(client, formatted_symbol, order_side, filled_qty, hedge)
-            status_note = (
-                "The position was closed automatically."
-                if closed
-                else "WARNING: the position could NOT be closed automatically. Close it manually on Binance now."
-            )
-            raise HTTPException(
-                status_code=400,
-                detail=f"Entry filled but TP/SL failed ({protect_err}). {status_note}",
-            )
+            closed = await emergency_close(client, sym, entry_side, filled_qty, hedge)
+            note = ("The position was closed automatically." if closed else
+                    "WARNING: the position could NOT be closed automatically. Close it manually on Binance now.")
+            raise HTTPException(status_code=400,
+                detail=f"Entry filled but TP/SL failed ({protect_err}). {note}")
 
         return {
             "status": "success",
             "message": "Trade executed",
-            "symbol": formatted_symbol,
+            "symbol": sym,
             "side": side_u,
             "leverage": leverage,
             "quantity": filled_qty,
-            "positionValue": round(filled_qty * float(actual_fill_price or price), 2),
-            "entryPrice": actual_fill_price,
-            "orderId": main_order.get("id"),
-            "tpId": tp_order.get("id"),
-            "slId": sl_order.get("id"),
+            "positionValue": round(filled_qty * float(fill_price), 2),
+            "entryPrice": fill_price,
+            "orderId": entry.get("id"),
+            "tpId": tp_order.get("algoId"),
+            "slId": sl_order.get("algoId"),
         }
 
     except HTTPException:
         raise
     except Exception as e:
         print(traceback.format_exc())
-        detail = f"Binance Error: {str(e)}"
+        detail = f"Binance Error: {e}"
         if entry_filled:
             detail += " (An entry order may have been filled. Check your open positions on Binance.)"
         raise HTTPException(status_code=400, detail=detail)
     finally:
         await client.close()
-
-
 # ---------------------------------------------------------------------------
 # Close position
 # ---------------------------------------------------------------------------
@@ -590,137 +562,3 @@ async def close_position(email: str = Form(...), symbol: str = Form(...)):
         await client.close()
 
 
-# ---------------------------------------------------------------------------
-# Public profile
-# ---------------------------------------------------------------------------
-@router.get("/api/user/{username}")
-async def get_user_by_username(username: str):
-    # Case-insensitive lookup (re.escape prevents regex injection)
-    user = users_collection.find_one(
-        {"username": re.compile(f"^{re.escape(username)}$", re.IGNORECASE)}
-    )
-
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    return {
-        "status": "success",
-        "email": user.get("email"),
-        "name": user.get("name"),
-        "username": user.get("username"),
-        "bio": user.get("bio"),
-        "avatar": user.get("avatar"),
-        "active": user.get("active"),
-    }
-
-
-# ---------------------------------------------------------------------------
-# Trade history (realized PnL calendar)
-# ---------------------------------------------------------------------------
-@router.post("/api/trade-history")
-async def trade_history(email: str = Form(...)):
-    client = get_user_client(email)
-
-    try:
-        income = await client.fapiPrivateGetIncome({
-            "incomeType": "REALIZED_PNL",
-            "limit": 1000,
-        })
-
-        by_date = {}
-        for entry in income:
-            pnl = float(entry.get("income", 0) or 0)
-            symbol = entry.get("symbol", "")
-            date = datetime.fromtimestamp(int(entry["time"]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-
-            if date not in by_date:
-                by_date[date] = {"date": date, "pnl": 0, "trades": 0, "symbols": []}
-
-            by_date[date]["pnl"] += pnl
-            by_date[date]["trades"] += 1
-            if symbol not in by_date[date]["symbols"]:
-                by_date[date]["symbols"].append(symbol)
-
-        for d in by_date.values():
-            d["pnl"] = round(d["pnl"], 2)
-
-        return {
-            "status": "success",
-            "calendar": list(by_date.values()),
-        }
-
-    except Exception as e:
-        print(traceback.format_exc())
-        raise HTTPException(status_code=400, detail=f"Binance Error: {str(e)}")
-    finally:
-        await client.close()
-
-
-# ---------------------------------------------------------------------------
-# Edit profile
-# ---------------------------------------------------------------------------
-@router.post("/api/user/edit")
-async def edit_profile(
-    email: str = Form(...),
-    name: str = Form(None),
-    username: str = Form(None),
-    bio: str = Form(None),
-    profile_image: UploadFile = File(None),
-):
-    user = users_collection.find_one({"email": email})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    update_data = {}
-
-    # Username: validate and check uniqueness only if it is being changed
-    if username and username != user.get("username"):
-        if not re.match(r"^[a-zA-Z0-9._]+$", username):
-            raise HTTPException(
-                status_code=400,
-                detail="Username can only contain letters, numbers, periods, and underscores",
-            )
-
-        existing_username = users_collection.find_one(
-            {"username": re.compile(f"^{re.escape(username)}$", re.IGNORECASE)}
-        )
-        if existing_username:
-            raise HTTPException(status_code=400, detail="Username is already taken")
-
-        update_data["username"] = username
-
-    if name:
-        update_data["name"] = name
-    if bio:
-        update_data["bio"] = bio
-
-    # S3 image upload
-    if profile_image:
-        try:
-            file_extension = profile_image.filename.split(".")[-1]
-            unique_filename = f"avatars/{uuid.uuid4()}.{file_extension}"
-
-            s3_client.upload_fileobj(
-                profile_image.file,
-                AWS_BUCKET_NAME,
-                unique_filename,
-                ExtraArgs={"ContentType": profile_image.content_type},
-            )
-
-            region = os.getenv("AWS_REGION", "us-east-1")
-            update_data["avatar"] = f"https://{AWS_BUCKET_NAME}.s3.{region}.amazonaws.com/{unique_filename}"
-
-        except Exception as e:
-            print(f"S3 Upload Error: {e}")
-            raise HTTPException(status_code=500, detail="Failed to upload image")
-
-    if not update_data:
-        return {"status": "success", "message": "No changes were requested."}
-
-    users_collection.update_one({"email": email}, {"$set": update_data})
-
-    return {
-        "status": "success",
-        "message": "Profile updated successfully",
-        "updated_fields": update_data,
-    }
