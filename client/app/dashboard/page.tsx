@@ -1341,9 +1341,7 @@ const handleAccept = async (tradeParams: TradeParams) => {
   setActiveTradeParams(tradeParams);
   setIsTrading(true);
 
-  
-
-  try {
+    try {
     const formData = new FormData();
     formData.append("email", email);
     formData.append("symbol", tradeParams.symbol);
@@ -1360,48 +1358,42 @@ const handleAccept = async (tradeParams: TradeParams) => {
 
     const result = await response.json();
 
-    // after: const result = await response.json(); and the !response.ok check
-const realEntry = Number(result.entryPrice);
-
-setConfirmedEntryPrice(realEntry);
-setIsExecuted(true);
-setIsPositionClosed(false);
-
-// update chart lines with the real entry
-setActiveLines(prev => (prev ? { ...prev, entry: realEntry } : prev));
-
-setMessages(prev => [ ...prev, { /* your "Order placed" message, unchanged */ } ]);
-
-return realEntry;   // <-- send it back to the widget
-
     if (!response.ok) {
       throw new Error(result.detail || "Trade execution failed");
     }
 
-    // Success state
-    setConfirmedEntryPrice(result.entryPrice);
+    // Real Binance fill price
+    const realEntry = Number(result.entryPrice);
+
+    setConfirmedEntryPrice(realEntry);
     setIsExecuted(true);
-    setIsPositionClosed(false)
+    setIsPositionClosed(false);
+
+    // update chart lines with the real entry
+    setActiveLines(prev => (prev ? { ...prev, entry: realEntry } : prev));
+
     setMessages(prev => [
-  ...prev,
-  {
-    role: "ai",
-    content: (
-      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-2 flex flex-col gap-2">
-        <div className="flex items-center">Order placed {tradeParams.symbol}</div>
-      </motion.div>
-    )
-  }
-]);
+      ...prev,
+      {
+        role: "ai",
+        content: (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-2 flex flex-col gap-2">
+            <div className="flex items-center">Order placed {tradeParams.symbol}</div>
+          </motion.div>
+        ),
+      },
+    ]);
+
+    return realEntry; // send it back to the widget
   } catch (error) {
     console.error("Trade Error:", error);
     if (error instanceof Error) {
-    toast.error(error.message);
-  } else {
-    toast.error("An unexpected error occurred");
-  }
+      toast.error(error.message);
+    } else {
+      toast.error("An unexpected error occurred");
+    }
     setIsExecuted(false);
-     return false;     
+    return false;
   } finally {
     setIsTrading(false);
   }
