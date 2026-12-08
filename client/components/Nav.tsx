@@ -42,6 +42,11 @@ export default function Navbar() {
     <nav
       className={` inset-x-0 top-0 z-50 w-full px-6 md:pt-5 pt-4 md:px-8 transition-all duration-300 ease-in-out `}
     >
+    
+<div className="w-full bg-red-800 text-white text-center px-4 py-3 rounded-lg font-semibold mb-5">
+  Get Up to 50% OFF on Subscriptions (Limited Offer for First 100 users Only!)
+</div>
+
       <div className="grid w-full grid-cols-2 items-center">
         {/* Left Spacer */}
        

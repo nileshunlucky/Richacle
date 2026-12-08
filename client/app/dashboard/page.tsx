@@ -87,7 +87,7 @@ interface AdvancedChartProps {
 
 interface TradeWidgetProps {
   onReset: () => void;
-  onAccept: (params: any) => Promise<boolean | void> | void;
+  onAccept: (params: any) => Promise<number | boolean | void> | number | boolean | void;
   disabled: boolean;
   onPriceChange: (lines: TradeLines) => void;
   price: string | null;
@@ -946,9 +946,9 @@ useEffect(() => {
   <div className="flex items-center gap-2">
     <button
       onClick={async () => {
-        const ok = await onAccept({ symbol, side, leverage, amount, tp, sl, entry });
-        if (ok !== false) setCapturedEntry(entry);
-      }}
+  const res = await onAccept({ symbol, side, leverage, amount, tp, sl, entry });
+  if (typeof res === "number") setCapturedEntry(res);   // real Binance fill price
+}}
       className="flex-1 h-10 flex items-center justify-center px-4 rounded-xl
                  bg-white hover:bg-white/90 active:scale-[0.97]
                  text-neutral-900  font-semibold 
@@ -1360,6 +1360,20 @@ const handleAccept = async (tradeParams: TradeParams) => {
 
     const result = await response.json();
 
+    // after: const result = await response.json(); and the !response.ok check
+const realEntry = Number(result.entryPrice);
+
+setConfirmedEntryPrice(realEntry);
+setIsExecuted(true);
+setIsPositionClosed(false);
+
+// update chart lines with the real entry
+setActiveLines(prev => (prev ? { ...prev, entry: realEntry } : prev));
+
+setMessages(prev => [ ...prev, { /* your "Order placed" message, unchanged */ } ]);
+
+return realEntry;   // <-- send it back to the widget
+
     if (!response.ok) {
       throw new Error(result.detail || "Trade execution failed");
     }
@@ -1387,6 +1401,7 @@ const handleAccept = async (tradeParams: TradeParams) => {
     toast.error("An unexpected error occurred");
   }
     setIsExecuted(false);
+     return false;     
   } finally {
     setIsTrading(false);
   }
