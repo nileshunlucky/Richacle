@@ -2,11 +2,10 @@
 
 import React, { useState, useEffect, useRef, memo, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import Menu from "@/components/Menu"
-import Journal from "@/components/Journal";
-import { 
-  ArrowUp, 
-  Info, 
+import Menu from "@/components/Menu";
+import {
+  ArrowUp,
+  Info,
   Plus,
   LoaderCircle,
   X,
@@ -16,25 +15,52 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import Pricing from "@/components/Pricing";
-import * as LightweightCharts from 'lightweight-charts';
+import * as LightweightCharts from "lightweight-charts";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from "@/components/ui/tooltip"
+} from "@/components/ui/tooltip";
 import {
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
-} from "@/components/ui/select"
+} from "@/components/ui/select";
 import { useSearchParams } from "next/navigation";
 import AssistantMessage from "@/components/AssistantMessage";
 import type { AgentStep, ChatSource } from "@/lib/chatStream";
 
-const cn = (...classes: (string | boolean | undefined | null)[]) => 
+/* ───────────────────────── HELPERS ───────────────────────── */
+
+const cn = (...classes: (string | boolean | undefined | null)[]) =>
   classes.filter(Boolean).join(" ");
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const INTERVAL_SECS: Record<string, number> = {
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
+
+// GAME MODE tuning
+const SIM_TICK_MS = 700; // how often the simulated price updates
+const SIM_TICKS_PER_CANDLE = 20; // ticks per candle (one candle ~ 14 seconds)
+const SIM_MAX_CANDLES = 6;
+const SIM_NOISE = 0.12; // bigger = bigger candles and wicks
+const SIM_WAVE = 0.12; // bigger = bigger pullbacks // the whole move uses only this many candles
+
+const MODE_NAME = "Start Trade Setup";
+const MODE_SPLIT = /(Start Trade Setup)/gi;
+const MODE_TEST = /^Start Trade Setup$/i;
+const AGENT_RE = /Start Trade Setup/i;
+
+/* ───────────────────────── TYPES ───────────────────────── */
 
 interface TradeLines {
   entry: number;
@@ -50,17 +76,17 @@ interface AdvancedChartProps {
   tradeLines: TradeLines | null;
   onPriceUpdate: (price: string) => void;
   symbol?: string;
-  onSymbolChange?: (s: string) => void;   // add
-  symbolLocked?: boolean;                  // add
+  onSymbolChange?: (s: string) => void;
+  symbolLocked?: boolean;
   onIntervalChange?: (interval: string) => void;
-  forcedPrice?: number | null;
   onClose?: () => void;
   canClose?: boolean;
+  simPrice?: number | null; // GAME MODE: simulated price (null = use the real feed)
 }
 
 interface TradeWidgetProps {
   onReset: () => void;
-  onAccept: (params: any) => void;
+  onAccept: (params: any) => Promise<boolean | void> | boolean | void;
   disabled: boolean;
   onPriceChange: (lines: TradeLines) => void;
   price: string | null;
@@ -68,7 +94,7 @@ interface TradeWidgetProps {
     side?: string;
     symbol?: string;
     leverage?: number | string;
-    amount?: number | string;  
+    amount?: number | string;
     take_profit?: number | string;
     stop_loss?: number | string;
     research_summary?: string;
@@ -100,6 +126,16 @@ interface Message {
   stream?: StreamState;
 }
 
+interface CoinItem {
+  symbol: string;
+  base: string;
+  price: number;
+  change: number;
+  volume: number;
+}
+
+/* ───────────────────────── COIN LOGO ───────────────────────── */
+
 const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; size?: number }) {
   const [failed, setFailed] = useState(false);
   const name = base.replace(/^(1000000|1000|1M)/, "").toLowerCase();
@@ -130,13 +166,7 @@ const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; siz
   );
 });
 
-interface CoinItem {
-  symbol: string;
-  base: string;
-  price: number;
-  change: number;
-  volume: number;
-}
+/* ───────────────────────── SYMBOL PICKER ───────────────────────── */
 
 const SymbolPicker = memo(function SymbolPicker({
   symbol,
@@ -181,7 +211,9 @@ const SymbolPicker = memo(function SymbolPicker({
       .finally(() => alive && setLoading(false));
 
     setTimeout(() => inputRef.current?.focus(), 50);
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+    };
   }, [open]);
 
   useEffect(() => {
@@ -214,8 +246,8 @@ const SymbolPicker = memo(function SymbolPicker({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-3 w-80 bg-[#0d0d0d]  rounded-2xl shadow-2xl overflow-hidden">
-          <div className="flex items-center gap-2 px-3 py-3 ">
+        <div className="absolute top-full left-0 mt-3 w-80 bg-[#0d0d0d] rounded-2xl shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-3">
             <Search size={14} className="text-white/40" />
             <input
               ref={inputRef}
@@ -258,8 +290,14 @@ const SymbolPicker = memo(function SymbolPicker({
                 </div>
                 <div className="flex flex-col items-end">
                   <span className="text-sm text-white">{fmtPrice(c.price)}</span>
-                  <span className={cn("text-[11px] font-medium", c.change >= 0 ? "text-[#00E676]" : "text-[#FF1744]")}>
-                    {c.change >= 0 ? "+" : ""}{c.change.toFixed(2)}%
+                  <span
+                    className={cn(
+                      "text-[11px] font-medium",
+                      c.change >= 0 ? "text-[#00E676]" : "text-[#FF1744]"
+                    )}
+                  >
+                    {c.change >= 0 ? "+" : ""}
+                    {c.change.toFixed(2)}%
                   </span>
                 </div>
               </button>
@@ -271,17 +309,29 @@ const SymbolPicker = memo(function SymbolPicker({
   );
 });
 
-const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, symbol = "BTC/USDT", onSymbolChange, symbolLocked, onIntervalChange, forcedPrice, onClose, canClose }: AdvancedChartProps) {
+/* ───────────────────────── CHART ───────────────────────── */
+
+const AdvancedChart = memo(function AdvancedChart({
+  tradeLines,
+  onPriceUpdate,
+  symbol = "BTC/USDT",
+  onSymbolChange,
+  symbolLocked,
+  onIntervalChange,
+  onClose,
+  canClose,
+  simPrice,
+}: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
   const seriesRef = useRef<LightweightCharts.ISeriesApi<"Candlestick"> | null>(null);
   const tpFillRef = useRef<LightweightCharts.ISeriesApi<"Baseline"> | null>(null);
   const slFillRef = useRef<LightweightCharts.ISeriesApi<"Baseline"> | null>(null);
-  const forcedPriceRef = useRef<number | null>(null);
-  const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
   const currentChartTimeRef = useRef<number>(Math.floor(Date.now() / 1000));
   const tradeOpenTimeRef = useRef<number | null>(null);
   const hadTradeLinesRef = useRef(false);
-  const fakeRef = useRef<{
+  const lastCandleRef = useRef<{ time: number; open: number; high: number; low: number; close: number } | null>(null);
+  const simPriceRef = useRef<number | null>(null);
+  const simRef = useRef<{
     baseTime: number;
     ticks: number;
     candles: { time: number; open: number; high: number; low: number; close: number }[];
@@ -290,11 +340,16 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
   const container = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const activeLinesRef = useRef<LightweightCharts.IPriceLine[]>([]);
-  const [badgeY, setBadgeY] = useState<{ entry: number | null; tp: number | null; sl: number | null }>({ entry: null, tp: null, sl: null });
+  const [badgeY, setBadgeY] = useState<{ entry: number | null; tp: number | null; sl: number | null }>({
+    entry: null,
+    tp: null,
+    sl: null,
+  });
   const [interval, setInterval] = useState("15m");
   const [isChartReady, setIsChartReady] = useState(false);
-  const [futureCandlesBox, setFutureCandlesBox] = useState(44);
+  const [futureCandlesBox] = useState(44);
   const [livePrice, setLivePrice] = useState<number | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const timeframes = ["1m", "5m", "15m", "1h", "4h", "1d"];
 
@@ -305,63 +360,77 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
   const updateVisuals = (lines: TradeLines | null) => {
     if (!seriesRef.current || !chartInstance.current) return;
 
-    // CLEAR PREVIOUS LINES & FILLS
-    activeLinesRef.current.forEach(line => seriesRef.current?.removePriceLine(line));
+    // clear previous lines and fills
+    activeLinesRef.current.forEach((line) => seriesRef.current?.removePriceLine(line));
     activeLinesRef.current = [];
-    if (tpFillRef.current) { chartInstance.current.removeSeries(tpFillRef.current); tpFillRef.current = null; }
-    if (slFillRef.current) { chartInstance.current.removeSeries(slFillRef.current); slFillRef.current = null; }
+    if (tpFillRef.current) {
+      chartInstance.current.removeSeries(tpFillRef.current);
+      tpFillRef.current = null;
+    }
+    if (slFillRef.current) {
+      chartInstance.current.removeSeries(slFillRef.current);
+      slFillRef.current = null;
+    }
 
     if (!lines) return;
 
     const { entry, tp, sl, side } = lines;
-    const isBuy = side.toUpperCase() === 'BUY';
+    const isBuy = side.toUpperCase() === "BUY";
 
     tpFillRef.current = chartInstance.current.addBaselineSeries({
-      baseValue: { type: 'price', price: entry },
-      topFillColor1: isBuy ? 'rgba(0, 230, 118, 0.30)' : 'rgba(0,0,0,0)',
-      topFillColor2: isBuy ? 'rgba(0, 230, 118, 0.20)' : 'rgba(0,0,0,0)',
-      bottomFillColor1: !isBuy ? 'rgba(0, 230, 118, 0.25)' : 'rgba(0,0,0,0)',
-      bottomFillColor2: !isBuy ? 'rgba(0, 230, 118, 0.05)' : 'rgba(0,0,0,0)',
-      lineVisible: false, 
-      priceLineVisible: false, 
+      baseValue: { type: "price", price: entry },
+      topFillColor1: isBuy ? "rgba(0, 230, 118, 0.30)" : "rgba(0,0,0,0)",
+      topFillColor2: isBuy ? "rgba(0, 230, 118, 0.20)" : "rgba(0,0,0,0)",
+      bottomFillColor1: !isBuy ? "rgba(0, 230, 118, 0.25)" : "rgba(0,0,0,0)",
+      bottomFillColor2: !isBuy ? "rgba(0, 230, 118, 0.05)" : "rgba(0,0,0,0)",
+      lineVisible: false,
+      priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
     });
 
     slFillRef.current = chartInstance.current.addBaselineSeries({
-      baseValue: { type: 'price', price: entry },
-      topFillColor1: !isBuy ? 'rgba(255, 23, 68, 0.30)' : 'rgba(0,0,0,0)',
-      topFillColor2: !isBuy ? 'rgba(255, 23, 68, 0.20)' : 'rgba(0,0,0,0)',
-      bottomFillColor1: isBuy ? 'rgba(255, 23, 68, 0.25)' : 'rgba(0,0,0,0)',
-      bottomFillColor2: isBuy ? 'rgba(255, 23, 68, 0.05)' : 'rgba(0,0,0,0)',
+      baseValue: { type: "price", price: entry },
+      topFillColor1: !isBuy ? "rgba(255, 23, 68, 0.30)" : "rgba(0,0,0,0)",
+      topFillColor2: !isBuy ? "rgba(255, 23, 68, 0.20)" : "rgba(0,0,0,0)",
+      bottomFillColor1: isBuy ? "rgba(255, 23, 68, 0.25)" : "rgba(0,0,0,0)",
+      bottomFillColor2: isBuy ? "rgba(255, 23, 68, 0.05)" : "rgba(0,0,0,0)",
       lineVisible: false,
-      priceLineVisible: false, 
+      priceLineVisible: false,
       lastValueVisible: false,
       crosshairMarkerVisible: false,
     });
 
-    const intervalMap: Record<string, number> = {
-      "1m": 60, "5m": 300, "15m": 900,
-      "1h": 3600, "4h": 14400, "1d": 86400
-    };
-    const intervalSecs = intervalMap[interval] || 900;
-
-    // use the chart's own virtual clock, not the parent's real-time timestamp
+    const intervalSecs = INTERVAL_SECS[interval] || 900;
     const startTime = (tradeOpenTimeRef.current ?? currentChartTimeRef.current) as LightweightCharts.UTCTimestamp;
     const endTime = (startTime + intervalSecs * futureCandlesBox) as LightweightCharts.UTCTimestamp;
 
-    tpFillRef.current.setData([{ time: startTime, value: tp }, { time: endTime, value: tp }]);
-    slFillRef.current.setData([{ time: startTime, value: sl }, { time: endTime, value: sl }]);
+    tpFillRef.current.setData([
+      { time: startTime, value: tp },
+      { time: endTime, value: tp },
+    ]);
+    slFillRef.current.setData([
+      { time: startTime, value: sl },
+      { time: endTime, value: sl },
+    ]);
 
-    const eLine = seriesRef.current.createPriceLine({ 
-      price: entry, color: isBuy ? '#1e3a8a' : '#FF1744', 
-      lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid
+    const eLine = seriesRef.current.createPriceLine({
+      price: entry,
+      color: isBuy ? "#1e3a8a" : "#FF1744",
+      lineWidth: 2,
+      lineStyle: LightweightCharts.LineStyle.Solid,
     });
-    const tLine = seriesRef.current.createPriceLine({ 
-      price: tp, color: '#00E676', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid
+    const tLine = seriesRef.current.createPriceLine({
+      price: tp,
+      color: "#00E676",
+      lineWidth: 2,
+      lineStyle: LightweightCharts.LineStyle.Solid,
     });
-    const sLine = seriesRef.current.createPriceLine({ 
-      price: sl, color: '#FF1744', lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid
+    const sLine = seriesRef.current.createPriceLine({
+      price: sl,
+      color: "#FF1744",
+      lineWidth: 2,
+      lineStyle: LightweightCharts.LineStyle.Solid,
     });
 
     activeLinesRef.current = [eLine, tLine, sLine];
@@ -373,19 +442,26 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
 
     const chart = LightweightCharts.createChart(container.current, {
       layout: { background: { color: "#000" }, textColor: "#DDD" },
-      grid: { vertLines: { color: "rgba(255,255,255,0.05)" }, horzLines: { color: "rgba(255,255,255,0.05)" } },
+      grid: {
+        vertLines: { color: "rgba(255,255,255,0.05)" },
+        horzLines: { color: "rgba(255,255,255,0.05)" },
+      },
       width: container.current.clientWidth,
       height: container.current.clientHeight,
       timeScale: { timeVisible: true, borderVisible: false },
-      rightPriceScale: { borderVisible: false }
+      rightPriceScale: { borderVisible: false },
     });
 
     const candleSeries = chart.addCandlestickSeries({
-      upColor: "#00E676", downColor: "#FF1744", borderVisible: false,
-      wickUpColor: "#00E676", wickDownColor: "#FF1744", priceLineColor: "#FFFFFF",
+      upColor: "#00E676",
+      downColor: "#FF1744",
+      borderVisible: false,
+      wickUpColor: "#00E676",
+      wickDownColor: "#FF1744",
+      priceLineColor: "#FFFFFF",
     });
 
-        chartInstance.current = chart;
+    chartInstance.current = chart;
     seriesRef.current = candleSeries;
     setIsChartReady(true);
 
@@ -405,10 +481,7 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
     };
   }, []);
 
-  // Effect 2: track badge Y-positions, independent of chart creation
-
-
-  // Effect 2: track badge Y-positions, independent of chart creation
+  // Effect 2: track badge Y-positions
   useEffect(() => {
     if (!tradeLines || !seriesRef.current) {
       setBadgeY({ entry: null, tp: null, sl: null });
@@ -431,16 +504,14 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
     return () => cancelAnimationFrame(rafId);
   }, [tradeLines, isChartReady]);
 
+  // Effect 3: load history and follow the real Binance live feed
   useEffect(() => {
     if (!isChartReady || !seriesRef.current) return;
 
-    let isCurrent = true; // Flag to prevent race conditions
-
-    seriesRef.current.setData([]);
-
+    let isCurrent = true;
+    const intervalSecs = INTERVAL_SECS[interval] || 900;
     const binanceSymbol = symbol.replace("/", "").toUpperCase();
 
-    // 1. Immediate Cleanup of existing socket
     if (wsRef.current) {
       wsRef.current.onmessage = null;
       wsRef.current.close();
@@ -452,30 +523,31 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
 
     type BinanceKline = [number, string, string, string, string, string, number, string, number, string, string, string];
 
-    // 2. Clear current data so the chart doesn't show old candles while loading
+    // clear old candles while loading
     seriesRef.current.setData([]);
 
     fetch(`${restBase}/klines?symbol=${binanceSymbol}&interval=${interval}&limit=300`)
-      .then(res => res.json())
+      .then((res) => res.json())
       .then((raw: BinanceKline[]) => {
-        // If symbol changed while we were fetching, STOP.
+        // symbol or interval changed while fetching
         if (!isCurrent) return;
 
         const data = raw.map((c: BinanceKline) => ({
-          time: (c[0] / 1000) as LightweightCharts.UTCTimestamp, 
-          open: parseFloat(c[1]), 
-          high: parseFloat(c[2]), 
-          low: parseFloat(c[3]), 
-          close: parseFloat(c[4])
+          time: (c[0] / 1000) as LightweightCharts.UTCTimestamp,
+          open: parseFloat(c[1]),
+          high: parseFloat(c[2]),
+          low: parseFloat(c[3]),
+          close: parseFloat(c[4]),
         }));
 
         if (seriesRef.current) {
-          const intervalSecs2 = ({ "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 } as Record<string, number>)[interval] || 900;
           const lastCandle = data[data.length - 1];
           const futureCandles = Array.from({ length: futureCandlesBox }, (_, i) => ({
-            time: (lastCandle.time + intervalSecs2 * (i + 1)) as LightweightCharts.UTCTimestamp,
-            open: lastCandle.close, high: lastCandle.close,
-            low: lastCandle.close, close: lastCandle.close,
+            time: (lastCandle.time + intervalSecs * (i + 1)) as LightweightCharts.UTCTimestamp,
+            open: lastCandle.close,
+            high: lastCandle.close,
+            low: lastCandle.close,
+            close: lastCandle.close,
           }));
           seriesRef.current.setData([...data, ...futureCandles]);
           chartInstance.current?.timeScale().fitContent();
@@ -487,50 +559,51 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
         wsRef.current = socket;
 
         socket.onmessage = (event) => {
-          if (!isCurrent) return; // Ignore if component updated
-          if (forcedPriceRef.current != null) return; // DEMO: ignore real ticks while forcing the win
+          if (!isCurrent) return;
 
           const k = JSON.parse(event.data).k;
+          const close = parseFloat(k.c);
           lastCandleRef.current = {
             time: k.t / 1000,
-            open: parseFloat(k.o), high: parseFloat(k.h),
-            low: parseFloat(k.l), close: parseFloat(k.c),
+            open: parseFloat(k.o),
+            high: parseFloat(k.h),
+            low: parseFloat(k.l),
+            close,
           };
-          currentChartTimeRef.current = k.t / 1000; 
-          if (onPriceUpdate) onPriceUpdate(parseFloat(k.c).toFixed(2));
-          setLivePrice(parseFloat(k.c));
+          if (simPriceRef.current != null) return; // game mode: ignore real ticks
+          currentChartTimeRef.current = k.t / 1000;
+          onPriceUpdate(close.toFixed(2));
+          setLivePrice(close);
 
-          if (seriesRef.current && isChartReady) {
+          if (seriesRef.current) {
             try {
               const candleTime = (k.t / 1000) as LightweightCharts.UTCTimestamp;
               const currentData = seriesRef.current.data() as any[];
               const realData = currentData.filter((c: any) => c.time < candleTime);
-              const intervalSecs3 = ({ "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 } as Record<string, number>)[interval] || 900;
 
               const liveCandle = {
                 time: candleTime,
-                open: parseFloat(k.o), high: parseFloat(k.h),
-                low: parseFloat(k.l), close: parseFloat(k.c),
+                open: parseFloat(k.o),
+                high: parseFloat(k.h),
+                low: parseFloat(k.l),
+                close,
               };
               const futureCandles2 = Array.from({ length: futureCandlesBox }, (_, i) => ({
-                time: (candleTime + intervalSecs3 * (i + 1)) as LightweightCharts.UTCTimestamp,
-                open: parseFloat(k.c), high: parseFloat(k.c),
-                low: parseFloat(k.c), close: parseFloat(k.c),
+                time: (candleTime + intervalSecs * (i + 1)) as LightweightCharts.UTCTimestamp,
+                open: close,
+                high: close,
+                low: close,
+                close,
               }));
               seriesRef.current.setData([...realData, liveCandle, ...futureCandles2]);
-              seriesRef.current.update({
-                time: candleTime,
-                open: parseFloat(k.o), high: parseFloat(k.h),
-                low: parseFloat(k.l), close: parseFloat(k.c),
-              });
             } catch (e) {
-              console.warn("Socket update skipped: Chart re-loading");
+              console.warn("Socket update skipped: chart re-loading");
             }
           }
         };
-      });
+      })
+      .catch((e) => console.error("Chart load error:", e));
 
-    // 3. Cleanup function for the effect
     return () => {
       isCurrent = false;
       if (wsRef.current) {
@@ -538,85 +611,67 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
         wsRef.current = null;
       }
     };
-  }, [isChartReady, symbol, interval]);
+  }, [isChartReady, symbol, interval, reloadKey]);
 
-  // DEMO: draw the forced price as several realistic candles
+  // GAME MODE: draw the simulated price as realistic candles
   useEffect(() => {
-    forcedPriceRef.current = forcedPrice ?? null;
+    simPriceRef.current = simPrice ?? null;
 
-    // forcing ended -> reset so the next demo starts fresh
-    if (forcedPrice == null) {
-      fakeRef.current = null;
+    if (simPrice == null) {
+      if (simRef.current) {
+        simRef.current = null;
+        setReloadKey((k) => k + 1); // reload the real candles
+      }
       return;
     }
     if (!seriesRef.current || !lastCandleRef.current) return;
 
-    const secs =
-      ({ "1m": 60, "5m": 300, "15m": 900, "1h": 3600, "4h": 14400, "1d": 86400 } as Record<string, number>)[interval] || 900;
-    const TICKS_PER_CANDLE = DEMO_TICKS_PER_CANDLE;
+    const secs = INTERVAL_SECS[interval] || 900;
+    const TICKS_PER_CANDLE = SIM_TICKS_PER_CANDLE;
 
-    // first forced tick: remember which live candle we start from
-    if (!fakeRef.current) {
-      fakeRef.current = { baseTime: lastCandleRef.current.time, ticks: 0, candles: [] };
+    if (!simRef.current) {
+      simRef.current = { baseTime: lastCandleRef.current.time, ticks: 0, candles: [] };
     }
-    const fake = fakeRef.current;
+    const sim = simRef.current;
 
-    const idx = Math.floor(fake.ticks / TICKS_PER_CANDLE);
-    fake.ticks++;
+    // after the last allowed candle, keep updating it instead of adding more
+    const idx = Math.min(SIM_MAX_CANDLES - 1, Math.floor(sim.ticks / TICKS_PER_CANDLE));
+    sim.ticks++;
 
-    let candle = fake.candles[idx];
+    let candle = sim.candles[idx];
     if (!candle) {
       if (idx === 0) {
-        // continue the real live candle
         candle = { ...lastCandleRef.current };
       } else {
-        // new candle opens where the previous one closed
-        const open = fake.candles[idx - 1].close;
-        const pad = Math.abs(forcedPrice - open) * 0.4 + 0.01;
-        candle = {
-          time: fake.baseTime + secs * idx,
-          open,
-          high: Math.max(open, forcedPrice) + Math.random() * pad * 0.5,
-          low: Math.min(open, forcedPrice) - Math.random() * pad * 0.5,
-          close: forcedPrice,
-        };
+        const open = sim.candles[idx - 1].close;
+        candle = { time: sim.baseTime + secs * idx, open, high: open, low: open, close: open };
       }
-      fake.candles[idx] = candle;
+      sim.candles[idx] = candle;
     }
+    candle.high = Math.max(candle.high, simPrice);
+    candle.low = Math.min(candle.low, simPrice);
+    candle.close = simPrice;
 
-    // update the candle currently forming
-    candle.high = Math.max(candle.high, forcedPrice);
-    candle.low = Math.min(candle.low, forcedPrice);
-    candle.close = forcedPrice;
-
-    // on the candle's last tick, add visible wicks beyond the body
-    if ((fake.ticks - 1) % TICKS_PER_CANDLE === TICKS_PER_CANDLE - 1) {
-      const body = Math.abs(candle.close - candle.open);
-      const pad = body * 0.3 + forcedPrice * 0.0002;
-      candle.high = Math.max(candle.open, candle.close) + Math.random() * pad;
-      candle.low = Math.min(candle.open, candle.close) - Math.random() * pad;
-    }
-
-    // real history older than where we started
     const all = seriesRef.current.data() as any[];
-    const real = all.filter((x: any) => x.time < fake.baseTime);
-
-    // flat placeholder candles after the last fake one
-    const lastTime = fake.baseTime + secs * idx;
+    const real = all.filter((x: any) => x.time < sim.baseTime);
+    const lastTime = sim.baseTime + secs * idx;
     const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
       time: (lastTime + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
-      open: forcedPrice, high: forcedPrice, low: forcedPrice, close: forcedPrice,
+      open: simPrice,
+      high: simPrice,
+      low: simPrice,
+      close: simPrice,
     }));
 
-    setLivePrice(forcedPrice);
+    setLivePrice(simPrice);
     try {
       seriesRef.current.setData([
         ...real,
-        ...fake.candles.map((c) => ({ ...c, time: c.time as LightweightCharts.UTCTimestamp })),
+        ...sim.candles.map((c) => ({ ...c, time: c.time as LightweightCharts.UTCTimestamp })),
         ...future,
       ]);
     } catch {}
-  }, [forcedPrice]);
+  }, [simPrice]);
 
   useEffect(() => {
     if (tradeLines && !hadTradeLinesRef.current) {
@@ -648,17 +703,13 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
   };
 
   return (
-    <div className="flex-1 w-full bg-black relative overflow-hidden flex flex-col"> 
+    <div className="flex-1 w-full bg-black relative overflow-hidden flex flex-col">
       <div className="absolute top-4 left-4 z-20 flex items-center gap-3 gap-1 pointer-events-none bg-black p-2 rounded-xl">
-       <SymbolPicker
-  symbol={symbol}
-  onSelect={(s) => onSymbolChange?.(s)}
-  disabled={symbolLocked}
-/>
+        <SymbolPicker symbol={symbol} onSelect={(s) => onSymbolChange?.(s)} disabled={symbolLocked} />
 
         <div className="pointer-events-auto">
           <Select value={interval} onValueChange={setInterval}>
-            <SelectTrigger className="border-none bg-transparent p-2 focus:ring-0 focus:ring-offset-0 gap-1 text-[11px] font-semibold text-white/70  hover:text-white transition-colors cursor-pointer outline-none">
+            <SelectTrigger className="border-none bg-transparent p-2 focus:ring-0 focus:ring-offset-0 gap-1 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer outline-none">
               <SelectValue />
             </SelectTrigger>
             <SelectContent side="top" sideOffset={3} align="start" position="popper" className="text-white border-0">
@@ -679,20 +730,35 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
       {tradeLines && (
         <div className="absolute inset-0 pointer-events-none z-10">
           {badgeY.tp !== null && (
-            <div className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#00E676] text-[#00E676] text-xs font-semibold px-3 py-1 rounded-lg"
-                 style={{ top: badgeY.tp }}>
+            <div
+              className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#00E676] text-[#00E676] text-xs font-semibold px-3 py-1 rounded-lg"
+              style={{ top: badgeY.tp }}
+            >
               <span>{calcQty()}</span>
               |
-              <span>{calcPnl(tradeLines.tp) >= 0 ? "+" : ""}{calcPnl(tradeLines.tp).toFixed(2)} USD</span>
+              <span>
+                {calcPnl(tradeLines.tp) >= 0 ? "+" : ""}
+                {calcPnl(tradeLines.tp).toFixed(2)} USD
+              </span>
             </div>
           )}
           {badgeY.entry !== null && (
-            <div className={cn(
-              "absolute right-28 -translate-y-1/2 flex items-center gap-2 text-xs font-semibold rounded-lg pr-2 border bg-black",
-              tradeLines.side.toUpperCase() === "BUY" ? " border-blue-500 text-blue-400" : " border-[#FF1744] text-[#FF1744]"
-            )} style={{ top: badgeY.entry }}>
-              <span className={`${tradeLines.side.toUpperCase() === "BUY" ? "bg-blue-500" : " bg-[#FF1744]"} p-1 px-2
-              rounded-l-lg text-white`}>{calcQty()}</span>
+            <div
+              className={cn(
+                "absolute right-28 -translate-y-1/2 flex items-center gap-2 text-xs font-semibold rounded-lg pr-2 border bg-black",
+                tradeLines.side.toUpperCase() === "BUY"
+                  ? " border-blue-500 text-blue-400"
+                  : " border-[#FF1744] text-[#FF1744]"
+              )}
+              style={{ top: badgeY.entry }}
+            >
+              <span
+                className={`${
+                  tradeLines.side.toUpperCase() === "BUY" ? "bg-blue-500" : " bg-[#FF1744]"
+                } p-1 px-2 rounded-l-lg text-white`}
+              >
+                {calcQty()}
+              </span>
 
               <span>
                 {livePrice !== null
@@ -711,8 +777,10 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
             </div>
           )}
           {badgeY.sl !== null && (
-            <div className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#FF1744] text-[#FF1744] text-xs font-semibold px-3 py-1 rounded-lg"
-                 style={{ top: badgeY.sl }}>
+            <div
+              className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#FF1744] text-[#FF1744] text-xs font-semibold px-3 py-1 rounded-lg"
+              style={{ top: badgeY.sl }}
+            >
               <span>{calcQty()}</span>
               |
               <span>{calcPnl(tradeLines.sl).toFixed(2)} USD</span>
@@ -724,19 +792,25 @@ const AdvancedChart = memo(function AdvancedChart({ tradeLines, onPriceUpdate, s
   );
 });
 
-/**
- * INTERACTIVE TRADE WIDGET COMPONENT (Exact UI preserved)
- */
-const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onPriceChange, price , initialData}: TradeWidgetProps) {
-  const [side, setSide] = useState(initialData?.side || "buy"); 
+/* ───────────────────────── TRADE WIDGET ───────────────────────── */
+
+const TradeWidget = memo(function TradeWidget({
+  onReset,
+  onAccept,
+  disabled,
+  onPriceChange,
+  price,
+  initialData,
+}: TradeWidgetProps) {
+  const [side, setSide] = useState(initialData?.side || "buy");
   const [amount, setAmount] = useState(initialData?.amount?.toString() || "10000");
-  const [symbol, setSymbol] = useState(initialData?.symbol || "BTC/USDT");
+  const [symbol] = useState(initialData?.symbol || "BTC/USDT");
   const [leverage, setLeverage] = useState(initialData?.leverage?.toString() || "10");
   const [tp, setTp] = useState(initialData?.take_profit?.toString() || "");
   const [sl, setSl] = useState(initialData?.stop_loss?.toString() || "");
   const [showMobileTip, setShowMobileTip] = useState(false);
 
-  // null = not yet captured, so we track live price. Once set, it's frozen forever.
+  // null = not captured yet, so we track the live price. Once set, it stays frozen.
   const [capturedEntry, setCapturedEntry] = useState<number | null>(null);
 
   const livePrice = price || "0.00";
@@ -744,11 +818,8 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
   const entry = capturedEntry !== null ? capturedEntry : parseFloat(livePrice);
 
   const toggleMobileTip = () => {
-    // Only show tooltip on small screens
-    if (window.innerWidth < 768) {
-      setShowMobileTip(!showMobileTip)
-    }
-  }
+    if (window.innerWidth < 768) setShowMobileTip(!showMobileTip);
+  };
 
   const formatUSD = (value: string | number) => {
     if (!value) return "";
@@ -762,17 +833,14 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
 
     if (entry > 0 && targetPrice > 0 && amt > 0) {
       const isBuy = side.toUpperCase() === "BUY";
-      const priceMove = isBuy 
-        ? (targetPrice - entry) / entry 
-        : (entry - targetPrice) / entry;
-
+      const priceMove = isBuy ? (targetPrice - entry) / entry : (entry - targetPrice) / entry;
       const roi = priceMove * lev;
       const profit = amt * roi;
       const totalWin = amt + profit;
 
       return {
         toWin: totalWin.toFixed(2),
-        roiPercentage: (roi * 100).toFixed(2)
+        roiPercentage: (roi * 100).toFixed(2),
       };
     }
 
@@ -780,15 +848,15 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
   }, [amount, leverage, tp, entry, side]);
 
   useEffect(() => {
-    if (disabled) return; 
+    if (disabled) return;
     if (onPriceChange) {
-      onPriceChange({ 
-        entry, 
-        tp: parseFloat(tp), 
-        sl: parseFloat(sl), 
+      onPriceChange({
+        entry,
+        tp: parseFloat(tp),
+        sl: parseFloat(sl),
         side,
         amount: parseFloat(amount),
-        leverage: parseFloat(leverage)
+        leverage: parseFloat(leverage),
       });
     }
   }, [entry, tp, sl, side, amount, leverage, onPriceChange]);
@@ -798,26 +866,30 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
       initial={{ opacity: 0, y: 15 }}
       animate={{ opacity: 1, y: 0 }}
       className={cn(
-        "bg-[#191b1b]/40 rounded-2xl p-4 space-y-4  transition-opacity",
+        "bg-[#191b1b]/40 rounded-2xl p-4 space-y-4 transition-opacity",
         disabled && "opacity-10 pointer-events-none"
       )}
     >
-      <div className="grid grid-cols-2 rounded-xl overflow-hidden font-bold ">
-        <button 
+      <div className="grid grid-cols-2 rounded-xl overflow-hidden font-bold">
+        <button
           onClick={() => !disabled && setSide("SELL")}
           className={cn(
-            "p-3 transition-all text-left  cursor-pointer",
-            side === "SELL" ? "bg-[#FF1744]/20 text-[#FF1744]" : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+            "p-3 transition-all text-left cursor-pointer",
+            side === "SELL"
+              ? "bg-[#FF1744]/20 text-[#FF1744]"
+              : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
           )}
         >
           <span className="text-[10px] uppercase opacity-70 block mb-1">SELL</span>
           <div className="text-xl tracking-tighter">{displayPrice}</div>
         </button>
-        <button 
+        <button
           onClick={() => !disabled && setSide("BUY")}
           className={cn(
             "p-3 transition-all text-right cursor-pointer",
-            side === "BUY" ? "bg-blue-500/20 text-blue-500" : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+            side === "BUY"
+              ? "bg-blue-500/20 text-blue-500"
+              : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
           )}
         >
           <span className="text-[10px] uppercase opacity-70 block mb-1">BUY</span>
@@ -831,13 +903,13 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
             Amount
           </div>
           <div className="flex items-center py-2 border-b border-white/10 transition-all">
-            <input 
+            <input
               disabled={disabled}
-              type="text" 
+              type="text"
               inputMode="decimal"
-              value={amount ? `$${formatUSD(amount)}` : ''} 
+              value={amount ? `$${formatUSD(amount)}` : ""}
               onChange={(e) => {
-                const rawValue = e.target.value.replace(/[^0-9.]/g, '');
+                const rawValue = e.target.value.replace(/[^0-9.]/g, "");
                 setAmount(rawValue);
               }}
               className="bg-transparent outline-none text-white text-right text-2xl w-full p-0 focus:ring-0"
@@ -849,14 +921,18 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
         <div className="flex justify-between items-center">
           <div className="flex justify-between items-center w-full">
             <div className="flex flex-col gap-1">
-              <span >To Win</span>
+              <span>To Win</span>
               <span className="text-zinc-500">
-                +{roiPercentage}% 
+                +{roiPercentage}%
                 <span className="text-zinc-500 px-2">
-                  <Tooltip  open={showMobileTip || undefined}>
+                  <Tooltip open={showMobileTip || undefined}>
                     <TooltipTrigger asChild>
                       <button type="button" className="outline-none">
-                        <Info  onClick={toggleMobileTip} size={13} className="text-zinc-600 hover:text-zinc-300 transition-colors" />
+                        <Info
+                          onClick={toggleMobileTip}
+                          size={13}
+                          className="text-zinc-600 hover:text-zinc-300 transition-colors"
+                        />
                       </button>
                     </TooltipTrigger>
                     <TooltipContent>
@@ -865,11 +941,13 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
                   </Tooltip>
                 </span>
               </span>
-            </div> 
-            <span className={cn(
-              "text-2xl",
-              Number(toWin) < (parseFloat(amount) || 0) ? "text-red-500" : "text-green-500"
-            )}>
+            </div>
+            <span
+              className={cn(
+                "text-2xl",
+                Number(toWin) < (parseFloat(amount) || 0) ? "text-red-500" : "text-green-500"
+              )}
+            >
               {toWin ? `$${Number(toWin).toLocaleString("en-US")}` : "$0"}
             </span>
           </div>
@@ -878,11 +956,12 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1.5">
             <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Symbol</label>
-            <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-[#0d0d0d] ">
-              <input 
+            <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-[#0d0d0d]">
+              <input
                 disabled={true}
-                type="text" 
-                value={symbol} 
+                type="text"
+                value={symbol}
+                readOnly
                 className="bg-transparent border-none outline-none font-medium text-white text-[13px] w-full p-0 focus:ring-0"
               />
             </div>
@@ -890,26 +969,29 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
           <div className="space-y-3">
             <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Leverage</label>
 
-            {/* Value display with – and + */}
             <div className="flex items-center gap-2">
               <button
                 disabled={disabled}
-                onClick={() => setLeverage(v => String(Math.max(1, parseInt(v) - 1)))}
+                onClick={() => setLeverage((v) => String(Math.max(1, parseInt(v) - 1)))}
                 className="w-8 h-8 rounded bg-white/10 text-white text-lg flex items-center justify-center hover:bg-white/20 disabled:opacity-30 cursor-pointer"
-              >−</button>
+              >
+                −
+              </button>
 
               <div className="flex-1 text-center text-white font-bold text-xl tracking-tight">
-                {leverage}<span className="text-white text-base font-normal">x</span>
+                {leverage}
+                <span className="text-white text-base font-normal">x</span>
               </div>
 
               <button
                 disabled={disabled}
-                onClick={() => setLeverage(v => String(Math.min(125, parseInt(v) + 1)))}
+                onClick={() => setLeverage((v) => String(Math.min(125, parseInt(v) + 1)))}
                 className="w-8 h-8 rounded bg-white/10 text-white text-lg flex items-center justify-center hover:bg-white/20 disabled:opacity-30 cursor-pointer"
-              >+</button>
+              >
+                +
+              </button>
             </div>
 
-            {/* Slider track with dot markers */}
             <div className="relative px-1 py-2">
               <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
                 <div
@@ -920,13 +1002,13 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
                   className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black shadow transition-all"
                   style={{ left: `${((parseInt(leverage) - 1) / 124) * 100}%` }}
                 />
-                {[1, 25, 50, 75, 100, 125].map(v => (
+                {[1, 25, 50, 75, 100, 125].map((v) => (
                   <div
                     key={v}
                     className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-white/30"
                     style={{
                       left: `${((v - 1) / 124) * 100}%`,
-                      background: '#ffffff' 
+                      background: "#ffffff",
                     }}
                   />
                 ))}
@@ -934,7 +1016,10 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
 
               <input
                 disabled={disabled}
-                type="range" min={1} max={125} step={1}
+                type="range"
+                min={1}
+                max={125}
+                step={1}
                 value={leverage}
                 onChange={(e) => setLeverage(e.target.value)}
                 className="absolute inset-0 w-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
@@ -942,7 +1027,7 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
             </div>
 
             <div className="flex justify-between text-[9px] text-white/25 px-1">
-              {[1, 25, 50, 75, 100, 125].map(v => (
+              {[1, 25, 50, 75, 100, 125].map((v) => (
                 <span key={v}>{v}x</span>
               ))}
             </div>
@@ -955,11 +1040,11 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
               <div className="flex items-center justify-between text-[10px] uppercase text-white/30 px-1">
                 Take profit
               </div>
-              <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-zinc-900 ">
-                <input 
+              <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-zinc-900">
+                <input
                   disabled={disabled}
-                  type="number" 
-                  value={tp} 
+                  type="number"
+                  value={tp}
                   onChange={(e) => setTp(e.target.value)}
                   className="bg-transparent border-none outline-none text-white text-xs w-full p-0 focus:ring-0"
                 />
@@ -969,11 +1054,11 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
               <div className="flex items-center justify-between text-[10px] uppercase text-white/30 px-1">
                 Stop loss
               </div>
-              <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-zinc-900 ">
-                <input 
+              <div className="flex items-center gap-2 p-2.5 px-3 rounded-lg bg-zinc-900">
+                <input
                   disabled={disabled}
-                  type="number"   
-                  value={sl} 
+                  type="number"
+                  value={sl}
                   onChange={(e) => setSl(e.target.value)}
                   className="bg-transparent border-none outline-none text-white text-xs w-full p-0 focus:ring-0"
                 />
@@ -985,21 +1070,14 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
       {!disabled && (
         <div className="flex items-center gap-2">
           <button
-            onClick={() => {
-              setCapturedEntry(entry);
-              onAccept({
-                symbol,
-                side,
-                leverage,
-                amount,
-                tp,
-                sl,
-                entry,
-              });
+            onClick={async () => {
+              setCapturedEntry(entry); // freeze the price at click time
+              const ok = await onAccept({ symbol, side, leverage, amount, tp, sl, entry });
+              if (ok === false) setCapturedEntry(null); // trade rejected, track live price again
             }}
             className="flex-1 h-10 flex items-center justify-center gap-1.5 px-4 rounded-xl
                        bg-white hover:bg-white/90 active:scale-[0.97]
-                       text-neutral-900 font-semibold 
+                       text-neutral-900 font-semibold
                        transition-all duration-150 cursor-pointer"
           >
             Trade
@@ -1019,6 +1097,8 @@ const TradeWidget = memo(function TradeWidget({ onReset, onAccept, disabled, onP
     </motion.div>
   );
 });
+
+/* ───────────────────────── MODEL PICKER ───────────────────────── */
 
 interface ModelItem {
   id: string;
@@ -1061,6 +1141,13 @@ const MODELS: ModelItem[] = [
   { id: "mistral-large-4-0", name: "Mistral Large 4", provider: "Mistral" },
 ];
 
+const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <path d="M7.9 10.5V8a4.1 4.1 0 0 1 8.2 0v2.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="butt" />
+    <rect x="5.6" y="10" width="12.8" height="10.8" rx="2.4" fill="currentColor" />
+  </svg>
+);
+
 const ModelPicker = memo(function ModelPicker({
   value,
   onSelect,
@@ -1094,9 +1181,7 @@ const ModelPicker = memo(function ModelPicker({
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return MODELS;
-    return MODELS.filter(
-      (m) => m.name.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
-    );
+    return MODELS.filter((m) => m.name.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q));
   }, [query]);
 
   return (
@@ -1172,32 +1257,9 @@ const ModelPicker = memo(function ModelPicker({
   );
 });
 
-const AGENT_RE = /\Start Trade Setup/i;
+/* ───────────────────────── DEMO CONFIG (setup + fake research only) ───────────────────────── */
 
-const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    aria-hidden="true"
-    className={className}
-  >
-    <path
-      d="M7.9 10.5V8a4.1 4.1 0 0 1 8.2 0v2.5"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="butt"
-    />
-    <rect x="5.6" y="10" width="12.8" height="10.8" rx="2.4" fill="currentColor" />
-  </svg>
-);
-
-/* ───────────────────────── DEMO CONFIG ───────────────────────── */
-
-const DEMO_PROMPT = "Start Trade Setup";
-const DEMO_TICKS_PER_CANDLE = 10;
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const DEMO_PROMPT = MODE_NAME;
 
 const DEMO_SEARCHES = [
   "BTC/USDT news today",
@@ -1213,7 +1275,19 @@ const DEMO_SOURCES: ChatSource[] = [
   { url: "https://x.com/search?q=%24BTC", title: "$BTC posts on X", domain: "x.com" },
 ];
 
-// builds the markdown report from your Edit-settings values
+const DEFAULT_CONFIG = {
+  side: "BUY",
+  research:
+    "Bitcoin is holding above its 15m EMA-50 with rising buy volume and a bullish RSI divergence. Funding is neutral and order-book depth shows strong bids just below price. Short-term momentum favors a quick push higher, so I'm setting up a scalp long with a tight stop under the latest swing low.",
+  tpPct: "0.6",
+  slPct: "0.3",
+  Confidence: "78",
+  amount: "10000",
+  leverage: "10",
+};
+type DemoConfig = typeof DEFAULT_CONFIG;
+
+// builds the markdown report from the Edit-settings values
 const buildDemoReport = (
   cfg: DemoConfig,
   t: { symbol: string; side: string; leverage: number; entry_price: number; take_profit: number; stop_loss: number }
@@ -1239,18 +1313,6 @@ const buildDemoReport = (
   ].join("\n");
 };
 
-const DEFAULT_CONFIG = {
-  side: "BUY",
-  research:
-    "Bitcoin is holding above its 15m EMA-50 with rising buy volume and a bullish RSI divergence. Funding is neutral and order-book depth shows strong bids just below price. Short-term momentum favors a quick push higher, so I'm setting up a scalp long with a tight stop under the latest swing low.",
-  tpPct: "0.6",
-  slPct: "0.3",
-  Confidence: "78",
-  amount: "10000",
-  leverage: "10",
-};
-type DemoConfig = typeof DEFAULT_CONFIG;
-
 const validateConfig = (c: DemoConfig) => {
   const errors: Partial<Record<keyof DemoConfig, string>> = {};
   const num = (v: string) => (v.trim() === "" ? NaN : Number(v));
@@ -1258,8 +1320,8 @@ const validateConfig = (c: DemoConfig) => {
   if (!c.research.trim()) errors.research = "Message can't be empty";
   if (!(num(c.tpPct) > 0)) errors.tpPct = "Must be greater than 0";
   if (!(num(c.slPct) > 0)) errors.slPct = "Must be greater than 0";
-  const Confidence = num(c.Confidence);
-  if (!(Confidence >= 0 && Confidence <= 100)) errors.Confidence = "0 – 100";
+  const confidence = num(c.Confidence);
+  if (!(confidence >= 0 && confidence <= 100)) errors.Confidence = "0 – 100";
   if (!(num(c.amount) > 0)) errors.amount = "Must be greater than 0";
   const lev = num(c.leverage);
   if (!(Number.isInteger(lev) && lev >= 1 && lev <= 125)) errors.leverage = "Whole number 1 – 125";
@@ -1267,13 +1329,19 @@ const validateConfig = (c: DemoConfig) => {
   return errors;
 };
 
+/* ───────────────────────── MAIN PAGE ───────────────────────── */
+
 function VibeTradingUIContent() {
+  const searchParams = useSearchParams();
+
+  // Binance connect popup (demo only)
   const [showBinance, setShowBinance] = useState(false);
   const [bnKey, setBnKey] = useState("");
   const [bnSecret, setBnSecret] = useState("");
+
+  // paper balance shown in the nav bar (editable)
   const [balanceInput, setBalanceInput] = useState("2571.38");
-  const searchParams = useSearchParams();
-  const [forcedPrice, setForcedPrice] = useState<number | null>(null);
+
   const [prompt, setPrompt] = useState("");
   const [isSearching, setIsSearching] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -1286,27 +1354,32 @@ function VibeTradingUIContent() {
   const [showAgent, setShowAgent] = useState(false);
   const [currentPrice, setCurrentPrice] = useState<string | null>(null);
   const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
-  const [activeTimeframe, setActiveTimeframe] = useState("15m");
+  const [, setActiveTimeframe] = useState("15m");
   const [showPricing, setShowPricing] = useState(false);
   const [confirmedEntryPrice, setConfirmedEntryPrice] = useState<number | null>(null);
-  const [lastResearch, setLastResearch] = useState<any>(null);
-  const [activeTradeParams, setActiveTradeParams] = useState<any>(null);
+  const [, setLastResearch] = useState<any>(null);
+  const [, setActiveTradeParams] = useState<any>(null);
   const [selectedModel, setSelectedModel] = useState("auto");
   const [loading, setLoading] = useState(false);
   const [isWidgetActive, setIsWidgetActive] = useState(false);
-  const [isPositionClosed, setIsPositionClosed] = useState(false);
+  const [, setIsPositionClosed] = useState(false);
   const [isRejected, setIsRejected] = useState(false);
-  const [showJournal, setShowJournal] = useState(false);
-  const [tradeStatusText, setTradeStatusText] = useState<string | null>(null);
+  const [tradeStatusText] = useState<string | null>(null);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [activeTradeWidgetIndex, setActiveTradeWidgetIndex] = useState<number | null>(null);
   const [isPhone, setIsPhone] = useState(false);
 
+  // GAME MODE (remove this block, the effect below, the nav toggle and the badge to delete it)
+  const [gameMode, setGameMode] = useState(true);
+  const [simPrice, setSimPrice] = useState<number | null>(null);
+  const linesRef = useRef<TradeLines | null>(null);
+
+  // Edit-settings panel (only changes the setup that the "research" produces)
   const [config, setConfig] = useState<DemoConfig>(DEFAULT_CONFIG);
   const [draft, setDraft] = useState<DemoConfig>(DEFAULT_CONFIG);
   const [showEdit, setShowEdit] = useState(false);
   const configRef = useRef(config);
-  const demoCancelRef = useRef(false);
+  const cancelRef = useRef(false);
   configRef.current = config;
 
   const draftErrors = validateConfig(draft);
@@ -1327,73 +1400,64 @@ function VibeTradingUIContent() {
 
   const [stage, setStage] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
-// Phone: force a 1280px-wide layout and keep a 16:9 stage that fits in both orientations
-useEffect(() => {
-  const phone = Math.min(window.screen.width, window.screen.height) < 768;
-  setIsPhone(phone);
-  if (!phone) return;
+  // Phone: force a 1280px-wide layout and keep a 16:9 stage that fits in both orientations
+  useEffect(() => {
+    const phone = Math.min(window.screen.width, window.screen.height) < 768;
+    setIsPhone(phone);
+    if (!phone) return;
 
-  document.documentElement.style.overflow = "hidden";
-  document.body.style.background = "#000";
-  document.body.style.overflow = "hidden";
-  document.body.style.overscrollBehavior = "none";
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.background = "#000";
+    document.body.style.overflow = "hidden";
+    document.body.style.overscrollBehavior = "none";
 
-  const setViewport = () => {
-    let meta = document.querySelector('meta[name="viewport"]');
-    if (!meta) {
-      meta = document.createElement("meta");
-      meta.setAttribute("name", "viewport");
-      document.head.appendChild(meta);
-    }
-    meta.setAttribute("content", "width=1280, user-scalable=no");
-  };
+    const setViewport = () => {
+      let meta = document.querySelector('meta[name="viewport"]');
+      if (!meta) {
+        meta = document.createElement("meta");
+        meta.setAttribute("name", "viewport");
+        document.head.appendChild(meta);
+      }
+      meta.setAttribute("content", "width=1280, user-scalable=no");
+    };
 
-  const fit = () => {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const w = Math.min(vw, (vh * 16) / 9);
-    setStage({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
-  };
+    const fit = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = Math.min(vw, (vh * 16) / 9);
+      setStage({ w: Math.floor(w), h: Math.floor((w * 9) / 16) });
+    };
 
-  const onChange = () => {
+    const onChange = () => {
+      setViewport();
+      fit();
+      // browsers report the new size late after rotation, so re-fit
+      setTimeout(fit, 150);
+      setTimeout(fit, 500);
+    };
+
     setViewport();
     fit();
-    // browsers report the new size late after rotation, so re-fit
-    setTimeout(fit, 150);
-    setTimeout(fit, 500);
-  };
+    window.addEventListener("resize", onChange);
+    window.addEventListener("orientationchange", onChange);
+    return () => {
+      window.removeEventListener("resize", onChange);
+      window.removeEventListener("orientationchange", onChange);
+    };
+  }, []);
 
-  setViewport();
-  fit();
-  window.addEventListener("resize", onChange);
-  window.addEventListener("orientationchange", onChange);
-  return () => {
-    window.removeEventListener("resize", onChange);
-    window.removeEventListener("orientationchange", onChange);
-  };
-}, []);
-
-  // DEMO: fake user, always verified, paper mode only
-  const email = "demo@richacle.com";
+  // paper mode: no real user, always unlocked
   const isVerified = true;
-  const [tradingMode, setTradingMode] = useState<"paper" | "binance">("paper");
-  const [paperBalance, setPaperBalance] = useState(10000);
 
-  // refs so delayed demo steps always read the latest values
+  // refs so delayed steps always read the latest values
   const currentPriceRef = useRef<string | null>(null);
-  const activeLinesRef = useRef<TradeLines | null>(null);
   currentPriceRef.current = currentPrice;
-  activeLinesRef.current = activeLines;
 
-const insertMode = (mode: string) => {
-  setPrompt(mode + " ");
-  setShowModeMenu(false);
-  textareaRef.current?.focus();
-};
-
-
-
-  const handleResetPaperBalance = () => setPaperBalance(10000);
+  const insertMode = (mode: string) => {
+    setPrompt(mode + " ");
+    setShowModeMenu(false);
+    textareaRef.current?.focus();
+  };
 
   const calcTerminalPnl = (priceOverride?: number) => {
     if (!activeLines) return { pnl: 0, roi: 0 };
@@ -1410,7 +1474,7 @@ const insertMode = (mode: string) => {
     setShowAgent(searchParams.get("agent") === "true");
   }, [searchParams]);
 
-  // DEMO: typewriter effect that types the prompt automatically
+  // typewriter effect that types the starter prompt automatically
   useEffect(() => {
     let i = 0;
     let timer: ReturnType<typeof setInterval>;
@@ -1427,7 +1491,7 @@ const insertMode = (mode: string) => {
     };
   }, []);
 
-  // TP / SL auto close
+  /* ── REAL TP / SL AUTO CLOSE (uses the live Binance price) ── */
   const hasClosedRef = useRef(false);
   useEffect(() => {
     if (isExecuted) hasClosedRef.current = false;
@@ -1446,68 +1510,98 @@ const insertMode = (mode: string) => {
     if (tpHit || slHit) {
       hasClosedRef.current = true;
       handleCloseOrder(activeSymbol, tpHit ? tp : sl);
-      tpHit ? toast(`TAKE PROFIT HIT ${tp}`) : toast.error(`STOP LOSS HIT ${sl}`);
+      if (tpHit) toast(`TAKE PROFIT HIT ${tp}`);
+      else toast.error(`STOP LOSS HIT ${sl}`);
     }
   }, [currentPrice, isExecuted, activeLines, activeSymbol]);
 
-  const runForcedWin = async () => {
-    await sleep(2000); // pause after order placed, before price starts moving
-    if (demoCancelRef.current) return;
-    const l2 = activeLinesRef.current;
-    if (!l2) return;
+  linesRef.current = activeLines;
 
-    const start = parseFloat(currentPriceRef.current || "") || l2.entry;
-    const target = l2.tp;
-    const T = DEMO_TICKS_PER_CANDLE;
-
-    const N_CANDLES = 9;
-    const redCount = 2 + Math.floor(Math.random() * 4);
-    const RED_RATIO = 0.6;
-
-    const pool = Array.from({ length: N_CANDLES - 2 }, (_, i) => i + 1);
-    for (let i = pool.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [pool[i], pool[j]] = [pool[j], pool[i]];
+  /* ── GAME MODE: simulated price that drifts toward TP but never touches it ── */
+  useEffect(() => {
+    if (!gameMode || !isExecuted || !linesRef.current) {
+      setSimPrice(null);
+      return;
     }
-    const redSet = new Set(pool.slice(0, redCount));
-    const greenCount = N_CANDLES - redCount;
+    const { entry, tp, sl } = linesRef.current;
+    const target = 0.5 + Math.random() * 0.3; // ends 50%-80% of the way to TP
+    const adverse = entry + (sl - entry) * 0.5; // never goes past half way to SL
+    const favorable = entry + (tp - entry) * 0.88; // never touches TP
+    const lo = Math.min(adverse, favorable);
+    const hi = Math.max(adverse, favorable);
+    const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
 
-    const g = (target - start) / (greenCount - RED_RATIO * redCount);
-    const adverseLimit = l2.sl + (start - l2.sl) * 0.5;
-const favorableLimit = target - g * 0.2;
-const lo = Math.min(adverseLimit, favorableLimit);
-const hi = Math.max(adverseLimit, favorableLimit);
+    const settleAt = SIM_TICKS_PER_CANDLE * SIM_MAX_CANDLES; // move is done after this
+    let t = 0;
+    let walk = 0;
+    const id = setInterval(() => {
+      t++;
+      // the wobble fades out once the move is done so no extra range builds up
+      const calm = t > settleAt ? 0.2 : 1;
+      walk = walk * 0.92 + (Math.random() - 0.5) * SIM_NOISE * calm;
+      const base = target * (1 - Math.exp(-t / 35));
+      const wave = Math.sin(t / 14) * SIM_WAVE * Math.min(1, t / 30) * calm;
+      const prog = base + wave + walk;
+      const p = Math.min(hi, Math.max(lo, entry + (tp - entry) * prog));
+      setSimPrice(p);
+      setCurrentPrice(p.toFixed(decimals));
+    }, SIM_TICK_MS);
 
-    const levels: number[] = [start];
-    for (let k = 0; k < N_CANDLES; k++) {
-      if (k === N_CANDLES - 1) { levels.push(target); break; }
-      const step = redSet.has(k) ? -g * RED_RATIO : g;
-      levels.push(Math.min(hi, Math.max(lo, levels[k] + step)));
-    }
+    return () => {
+      clearInterval(id);
+      setSimPrice(null);
+    };
+  }, [gameMode, isExecuted]);
 
-    for (let k = 0; k < N_CANDLES; k++) {
-      const from = levels[k];
-      const to = levels[k + 1];
-      for (let t = 1; t <= T; t++) {
-        if (demoCancelRef.current) return;
-        const isLast = t === T;
-        const noise = isLast ? 0 : (Math.random() - 0.5) * Math.abs(to - from) * 0.15;
-        const p = isLast ? to : from + ((to - from) * t) / T + noise;
-
-        setForcedPrice(p);
-        setCurrentPrice(p.toFixed(2));
-        await sleep(150);
-      }
-    }
-  };
-
-  // DEMO: fake order placement
+  /* ── PAPER TRADE: OPEN ── */
   const handleAccept = async (tradeParams: TradeParams) => {
+    const amt = parseFloat(tradeParams.amount) || 0;
+    const lev = parseFloat(tradeParams.leverage) || 1;
+    const tpNum = parseFloat(tradeParams.tp);
+    const slNum = parseFloat(tradeParams.sl);
+    const entry = tradeParams.entry;
+    const balance = parseFloat(balanceInput) || 0;
+    const isBuy = tradeParams.side.toUpperCase() === "BUY";
+
+    if (!entry || entry <= 0) {
+      toast.error("Waiting for the live price");
+      return false;
+    }
+    if (amt <= 0) {
+      toast.error("Enter an amount");
+      return false;
+    }
+    if (amt > balance) {
+      toast.error("Not enough balance");
+      return false;
+    }
+    if (!isFinite(tpNum) || !isFinite(slNum) || tpNum <= 0 || slNum <= 0) {
+      toast.error("Set a take profit and a stop loss");
+      return false;
+    }
+    if (isBuy && !(slNum < entry && entry < tpNum)) {
+      toast.error("For BUY: stop loss < price < take profit");
+      return false;
+    }
+    if (!isBuy && !(tpNum < entry && entry < slNum)) {
+      toast.error("For SELL: take profit < price < stop loss");
+      return false;
+    }
+
     setActiveTradeParams(tradeParams);
     setIsTrading(true);
-    await sleep(1500); // "Trading" animation
+    await sleep(1000); // small "placing order" delay
 
-    setConfirmedEntryPrice(tradeParams.entry);
+    // lock the trade values at the moment the user clicked Trade
+    setActiveLines({
+      entry,
+      tp: tpNum,
+      sl: slNum,
+      side: tradeParams.side,
+      amount: amt,
+      leverage: lev,
+    });
+    setConfirmedEntryPrice(entry);
     setIsExecuted(true);
     setIsPositionClosed(false);
     setMessages((prev) => [
@@ -1522,8 +1616,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
       },
     ]);
     setIsTrading(false);
-
-    runForcedWin();
+    return true;
   };
 
   const handleReject = () => {
@@ -1533,7 +1626,6 @@ const hi = Math.max(adverseLimit, favorableLimit);
   };
 
   const handleReset = () => {
-    setForcedPrice(null);
     setMessages([]);
     setIsSearching(false);
     setPrompt("");
@@ -1544,16 +1636,17 @@ const hi = Math.max(adverseLimit, favorableLimit);
     setConfirmedEntryPrice(null);
   };
 
-  // DEMO: paper close only
+  /* ── PAPER TRADE: CLOSE (TP / SL hit, or manual ✕) ── */
   const handleCloseOrder = async (symbol: string, exitPriceOverride?: number) => {
     if (isClosing) return;
     setIsClosing(true);
-    demoCancelRef.current = true;
     await sleep(800);
 
     const exitPrice = exitPriceOverride ?? parseFloat(currentPrice || "0");
     const { pnl } = calcTerminalPnl(exitPrice);
-    setPaperBalance((prev) => Math.max(0, prev + pnl));
+
+    // add the result to the balance shown in the nav bar
+    setBalanceInput((prev) => Math.max(0, (parseFloat(prev) || 0) + pnl).toFixed(2));
 
     setMessages((prev) => [
       ...prev,
@@ -1561,7 +1654,8 @@ const hi = Math.max(adverseLimit, favorableLimit);
         role: "ai",
         content: (
           <div className="text-left p-4">
-            Position for {symbol} closed. PnL: {pnl >= 0 ? "+" : ""}{pnl.toFixed(2)} USD
+            Position for {symbol} closed. PnL: {pnl >= 0 ? "+" : ""}
+            {pnl.toFixed(2)} USD
           </div>
         ),
       },
@@ -1586,169 +1680,183 @@ const hi = Math.max(adverseLimit, favorableLimit);
   }, [prompt]);
 
   useEffect(() => {
-  const el = chatScrollRef.current;
-  if (!el) return;
-  el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
-}, [messages, isSearching, isTrading, isClosing]);
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+  }, [messages, isSearching, isTrading, isClosing]);
 
+  /* ── FAKE RESEARCH FLOW (builds the trade setup, no real AI or API) ── */
   const handleSend = async () => {
-  if (!prompt.trim() || loading) return;
-  demoCancelRef.current = false;
-  setForcedPrice(null);
+    if (!prompt.trim() || loading) return;
+    cancelRef.current = false;
 
-  const currentPrompt = prompt;
-  const isAgent = AGENT_RE.test(currentPrompt);
-  const msgId = `ai-${Date.now()}`;
+    const currentPrompt = prompt;
+    const isAgent = AGENT_RE.test(currentPrompt);
+    const msgId = `ai-${Date.now()}`;
 
-  setLoading(true);
-  setMessages((prev) => [
-    ...prev,
-    { role: "user", content: currentPrompt },
-    {
-      id: msgId,
-      role: "ai",
-      content: "",
-      stream: { text: "", steps: [], searches: [], sources: [], streaming: true },
-    },
-  ]);
-  setPrompt("");
+    setLoading(true);
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", content: currentPrompt },
+      {
+        id: msgId,
+        role: "ai",
+        content: "",
+        stream: { text: "", steps: [], searches: [], sources: [], streaming: true },
+      },
+    ]);
+    setPrompt("");
 
-  const patch = (fn: (s: StreamState) => StreamState) =>
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msgId && m.stream ? { ...m, stream: fn(m.stream) } : m))
-    );
-  const addStep = (stage: string, label: string) =>
-    patch((s) => ({
-      ...s,
-      steps: [...s.steps.map((x) => ({ ...x, done: true })), { stage, label, done: false }],
-    }));
-  // sleep that aborts when the user starts a new chat
-  const wait = async (ms: number) => {
-    await sleep(ms);
-    if (demoCancelRef.current) throw new Error("cancelled");
-  };
+    const patch = (fn: (s: StreamState) => StreamState) =>
+      setMessages((prev) => prev.map((m) => (m.id === msgId && m.stream ? { ...m, stream: fn(m.stream) } : m)));
+    const addStep = (stg: string, label: string) =>
+      patch((s) => ({
+        ...s,
+        steps: [...s.steps.map((x) => ({ ...x, done: true })), { stage: stg, label, done: false }],
+      }));
+    // sleep that aborts when the user starts a new chat
+    const wait = async (ms: number) => {
+      await sleep(ms);
+      if (cancelRef.current) throw new Error("cancelled");
+    };
 
-  const cfg = configRef.current;
-  const price = parseFloat(currentPriceRef.current || "") || 67000;
-  const isBuy = cfg.side === "BUY";
-  const tpPct = Number(cfg.tpPct) / 100;
-  const slPct = Number(cfg.slPct) / 100;
+    const cfg = configRef.current;
+    const price = parseFloat(currentPriceRef.current || "") || 67000;
+    const isBuy = cfg.side === "BUY";
+    const tpPct = Number(cfg.tpPct) / 100;
+    const slPct = Number(cfg.slPct) / 100;
 
-  const tradeData = {
-  symbol: activeSymbol,
-    side: cfg.side,
-    leverage: Number(cfg.leverage),
-    amount: Number(cfg.amount),
-    entry_price: price,
-    take_profit: +(price * (isBuy ? 1 + tpPct : 1 - tpPct)).toFixed(2),
-    stop_loss: +(price * (isBuy ? 1 - slPct : 1 + slPct)).toFixed(2),
-    confidence: Number(cfg.Confidence),
-  };
-  const report = buildDemoReport(cfg, tradeData);
+    const tradeData = {
+      symbol: activeSymbol,
+      side: cfg.side,
+      leverage: Number(cfg.leverage),
+      amount: Number(cfg.amount),
+      entry_price: price,
+      take_profit: +(price * (isBuy ? 1 + tpPct : 1 - tpPct)).toFixed(2),
+      stop_loss: +(price * (isBuy ? 1 - slPct : 1 + slPct)).toFixed(2),
+      confidence: Number(cfg.Confidence),
+    };
+    const report = buildDemoReport(cfg, tradeData);
 
-  try {
-    if (isAgent) {
-      addStep("scanning", "Scanning the market");
-      await wait(1800);
-    }
-
-    addStep("searching", "Researching");
-    for (const q of DEMO_SEARCHES) {
-      await wait(700);
-      patch((s) => ({ ...s, searches: [...s.searches, q] }));
-    }
-    for (const src of DEMO_SOURCES) {
-      await wait(450);
-      patch((s) => ({ ...s, sources: [...s.sources, src] }));
-    }
-    await wait(600);
-
-    addStep("analysing", "Analysing");
-    const tokens = report.split(/(\s+)/);
-    for (let i = 0; i < tokens.length; i += 4) {
-      await wait(40);
-      const chunk = tokens.slice(i, i + 4).join("");
-      patch((s) => ({ ...s, text: s.text + chunk }));
-    }
-
-    addStep("risk", "Building trade setup");
-    await wait(1200);
-    patch((s) => ({ ...s, streaming: false, steps: s.steps.map((x) => ({ ...x, done: true })) }));
-    await wait(500);
-
-    setLastResearch(tradeData);
-    setIsRejected(false);
-    setIsWidgetActive(true);
-    setActiveSymbol(tradeData.symbol);
-    setActiveLines({
-      entry: tradeData.entry_price,
-      tp: tradeData.take_profit,
-      sl: tradeData.stop_loss,
-      side: tradeData.side,
-      amount: tradeData.amount,
-      leverage: tradeData.leverage,
-      startTime: Math.floor(Date.now() / 1000),
-    });
-
-    setMessages((prev) => {
-      const next: Message[] = [
-        ...prev,
-        {
-          role: "ai",
-          content: (
-            <div className="p-3.5 text-xl text-zinc-200 flex justify-between items-center w-full">
-              <h1>Confidence {tradeData.confidence}%</h1>
-              <h1 className="theseason">RICHACLE</h1>
-            </div>
-          ),
-        },
-        {
-          role: "ai",
-          content: (
-            <TradeWidget
-              initialData={tradeData}
-              onPriceChange={setActiveLines}
-              onReset={handleReject}
-              onAccept={handleAccept}
-              disabled={false}
-              price={currentPrice}
-            />
-          ),
-        },
-      ];
-      setActiveTradeWidgetIndex(next.length - 1);
-      return next;
-    });
-  } catch (e) {
-    if (!(e instanceof Error && e.message === "cancelled")) console.error(e);
-  } finally {
-    setLoading(false);
-  }
-};
-
- const handleClearMemory = () => {
-  demoCancelRef.current = true;
-  handleReset();
-};
-
- return (
-  <div
-    className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden" : ""}
-  >
-    <div
-      className="flex flex-col overflow-hidden"
-      style={
-        isPhone
-          ? stage.w
-            ? { width: stage.w, height: stage.h }
-            : { width: "100vw", height: "56.25vw" }
-          : { height: "100vh" }
+    try {
+      if (isAgent) {
+        addStep("scanning", "Scanning the market");
+        await wait(1800);
       }
-    >
+
+      addStep("searching", "Researching");
+      for (const q of DEMO_SEARCHES) {
+        await wait(700);
+        patch((s) => ({ ...s, searches: [...s.searches, q] }));
+      }
+      for (const src of DEMO_SOURCES) {
+        await wait(450);
+        patch((s) => ({ ...s, sources: [...s.sources, src] }));
+      }
+      await wait(600);
+
+      addStep("analysing", "Analysing");
+      const tokens = report.split(/(\s+)/);
+      for (let i = 0; i < tokens.length; i += 4) {
+        await wait(40);
+        const chunk = tokens.slice(i, i + 4).join("");
+        patch((s) => ({ ...s, text: s.text + chunk }));
+      }
+
+      addStep("risk", "Building trade setup");
+      await wait(1200);
+      patch((s) => ({ ...s, streaming: false, steps: s.steps.map((x) => ({ ...x, done: true })) }));
+      await wait(500);
+
+      setLastResearch(tradeData);
+      setIsRejected(false);
+      setIsWidgetActive(true);
+      setActiveSymbol(tradeData.symbol);
+      setActiveLines({
+        entry: tradeData.entry_price,
+        tp: tradeData.take_profit,
+        sl: tradeData.stop_loss,
+        side: tradeData.side,
+        amount: tradeData.amount,
+        leverage: tradeData.leverage,
+        startTime: Math.floor(Date.now() / 1000),
+      });
+
+      setMessages((prev) => {
+        const next: Message[] = [
+          ...prev,
+          {
+            role: "ai",
+            content: (
+              <div className="p-3.5 text-xl text-zinc-200 flex justify-between items-center w-full">
+                <h1>Confidence {tradeData.confidence}%</h1>
+                <h1 className="theseason">RICHACLE</h1>
+              </div>
+            ),
+          },
+          {
+            role: "ai",
+            content: (
+              <TradeWidget
+                initialData={tradeData}
+                onPriceChange={setActiveLines}
+                onReset={handleReject}
+                onAccept={handleAccept}
+                disabled={false}
+                price={currentPrice}
+              />
+            ),
+          },
+        ];
+        setActiveTradeWidgetIndex(next.length - 1);
+        return next;
+      });
+    } catch (e) {
+      if (!(e instanceof Error && e.message === "cancelled")) console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClearMemory = () => {
+    cancelRef.current = true;
+    handleReset();
+  };
+
+  const splitMode = (text: string, baseClass: string) =>
+    text.split(MODE_SPLIT).map((part, i) =>
+      MODE_TEST.test(part) ? (
+        <span key={i} className="font-bold pulse">
+          {part}
+        </span>
+      ) : (
+        <span key={i} className={baseClass}>
+          {part}
+        </span>
+      )
+    );
+
+  return (
+    <div className={isPhone ? "fixed inset-0 bg-black flex items-center justify-center overflow-hidden" : ""}>
+      <div
+        className="flex flex-col overflow-hidden"
+        style={
+          isPhone
+            ? stage.w
+              ? { width: stage.w, height: stage.h }
+              : { width: "100vw", height: "56.25vw" }
+            : { height: "100vh" }
+        }
+      >
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-          <h1 onClick={openEdit} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
-           <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
-          RICHACLE</h1>
+          <h1
+            onClick={openEdit}
+            className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center"
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img className="md:h-10 h-8" src="/logo.png" alt="logo" />
+            RICHACLE
+          </h1>
 
           <div className="flex items-center gap-3">
             <div className="flex items-center text-sm font-semibold text-white tabular-nums">
@@ -1767,8 +1875,9 @@ const hi = Math.max(adverseLimit, favorableLimit);
               />
             </div>
 
+            
+
             <div className="relative">
-              {/* Binance text button (logo removed) */}
               <button
                 onClick={() => setShowBinance((v) => !v)}
                 className="flex items-center justify-center h-9 px-4 rounded-full transition-colors cursor-pointer text-sm font-semibold text-white"
@@ -1804,7 +1913,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
                         value={bnSecret}
                         onChange={(e) => setBnSecret(e.target.value)}
                         placeholder="Paste your API secret"
-                        className="w-full bg-[#191b1b]  rounded-lg p-2.5 text-xs text-white outline-none placeholder:text-white/20"
+                        className="w-full bg-[#191b1b] rounded-lg p-2.5 text-xs text-white outline-none placeholder:text-white/20"
                       />
                     </div>
 
@@ -1830,7 +1939,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
         <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
           {showPricing && (
             <div className="fixed inset-0 w-full h-full z-[9999] bg-black/90 backdrop-blur-md overflow-y-auto">
-              <button 
+              <button
                 onClick={() => setShowPricing(false)}
                 className="fixed top-5 right-10 z-[10000] text-white cursor-pointer"
               >
@@ -1846,7 +1955,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
               onClick={() => setShowEdit(false)}
             >
               <div
-                className="w-full max-w-md bg-[#0d0d0d]  rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+                className="w-full max-w-md bg-[#0d0d0d] rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center justify-between">
@@ -1857,33 +1966,33 @@ const hi = Math.max(adverseLimit, favorableLimit);
                 </div>
 
                 {/* Side */}
-<div className="space-y-1.5">
-  <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Direction</label>
-  <div className="grid grid-cols-2 rounded-xl overflow-hidden font-bold text-sm">
-    <button
-      onClick={() => setDraft({ ...draft, side: "SELL" })}
-      className={cn(
-        "p-3 transition-all cursor-pointer",
-        draft.side === "SELL"
-          ? "bg-[#FF1744]/20 text-[#FF1744]"
-          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
-      )}
-    >
-      SELL
-    </button>
-    <button
-      onClick={() => setDraft({ ...draft, side: "BUY" })}
-      className={cn(
-        "p-3 transition-all cursor-pointer",
-        draft.side === "BUY"
-          ? "bg-blue-500/20 text-blue-500"
-          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
-      )}
-    >
-      BUY
-    </button>
-  </div>
-</div>
+                <div className="space-y-1.5">
+                  <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">Direction</label>
+                  <div className="grid grid-cols-2 rounded-xl overflow-hidden font-bold text-sm">
+                    <button
+                      onClick={() => setDraft({ ...draft, side: "SELL" })}
+                      className={cn(
+                        "p-3 transition-all cursor-pointer",
+                        draft.side === "SELL"
+                          ? "bg-[#FF1744]/20 text-[#FF1744]"
+                          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+                      )}
+                    >
+                      SELL
+                    </button>
+                    <button
+                      onClick={() => setDraft({ ...draft, side: "BUY" })}
+                      className={cn(
+                        "p-3 transition-all cursor-pointer",
+                        draft.side === "BUY"
+                          ? "bg-blue-500/20 text-blue-500"
+                          : "bg-[#2a2b2b] text-[#d1d1d1] opacity-50 hover:opacity-100"
+                      )}
+                    >
+                      BUY
+                    </button>
+                  </div>
+                </div>
 
                 {/* Research message */}
                 <div className="space-y-1.5">
@@ -1892,20 +2001,22 @@ const hi = Math.max(adverseLimit, favorableLimit);
                     rows={5}
                     value={draft.research}
                     onChange={(e) => setDraft({ ...draft, research: e.target.value })}
-                    className="w-full bg-[#191b1b]  rounded-lg p-2.5 text-xs text-white outline-none resize-none"
+                    className="w-full bg-[#191b1b] rounded-lg p-2.5 text-xs text-white outline-none resize-none"
                   />
                   {draftErrors.research && <p className="text-[10px] text-red-500 px-1">{draftErrors.research}</p>}
                 </div>
 
                 {/* Numeric fields */}
                 <div className="grid grid-cols-2 gap-3">
-                  {([
-                    ["Confidence", "Confidence (%)"],
-                    ["leverage", "Leverage (x)"],
-                    ["amount", "Amount ($)"],
-                    ["tpPct", "Take profit (% from entry)"],
-                    ["slPct", "Stop loss (% from entry)"],
-                  ] as [keyof DemoConfig, string][]).map(([key, label]) => (
+                  {(
+                    [
+                      ["Confidence", "Confidence (%)"],
+                      ["leverage", "Leverage (x)"],
+                      ["amount", "Amount ($)"],
+                      ["tpPct", "Take profit (% from entry)"],
+                      ["slPct", "Stop loss (% from entry)"],
+                    ] as [keyof DemoConfig, string][]
+                  ).map(([key, label]) => (
                     <div key={key} className="space-y-1.5">
                       <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">{label}</label>
                       <input
@@ -1913,7 +2024,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
                         value={draft[key]}
                         onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
                         className={cn(
-                          "w-full bg-[#191b1b]  rounded-lg p-2.5 text-xs text-white outline-none",
+                          "w-full bg-[#191b1b] rounded-lg p-2.5 text-xs text-white outline-none",
                           draftErrors[key] ? "border-red-500/60" : "border-white/10"
                         )}
                       />
@@ -1949,89 +2060,90 @@ const hi = Math.max(adverseLimit, favorableLimit);
             </div>
           )}
 
-          {/* LEFT SIDE: 70% */}
+          {/* LEFT SIDE: chart */}
           <div className="flex-[7] flex flex-col min-w-0 relative">
-           <AdvancedChart
-  symbol={activeSymbol}
-  tradeLines={activeLines}
-  onPriceUpdate={setCurrentPrice}
-  onIntervalChange={setActiveTimeframe}
-  forcedPrice={forcedPrice}
-  onClose={() => handleCloseOrder(activeSymbol)}
-  canClose={isExecuted && !isClosing}
-  onSymbolChange={(s) => {
-    setCurrentPrice(null);
-    setActiveSymbol(s);
-  }}
-  symbolLocked={isExecuted || isWidgetActive}
-/>
+            {simPrice !== null && (
+              <div className="absolute top-5 right-24 z-30 text-[10px] font-semibold text-white/50 pointer-events-none">
+                SIMULATED
+              </div>
+            )}
+            <AdvancedChart
+              symbol={activeSymbol}
+              tradeLines={activeLines}
+              onPriceUpdate={setCurrentPrice}
+              simPrice={simPrice}
+              onIntervalChange={setActiveTimeframe}
+              onClose={() => handleCloseOrder(activeSymbol)}
+              canClose={isExecuted && !isClosing}
+              onSymbolChange={(s) => {
+                setCurrentPrice(null);
+                setActiveSymbol(s);
+              }}
+              symbolLocked={isExecuted || isWidgetActive}
+            />
           </div>
 
-          {/* RIGHT SIDE: 30% */}
-        <div className={cn(
-  "flex-[2] flex flex-col bg-black min-w-[320px] max-w-[400px] transition-all md:relative isolate",
-  !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
-)}>
- 
-<div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
+          {/* RIGHT SIDE: chat */}
+          <div
+            className={cn(
+              "flex-[2] flex flex-col bg-black min-w-[320px] max-w-[400px] transition-all md:relative isolate",
+              !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
+            )}
+          >
+            <div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
+              <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right">
+                <Plus size={20} />
+              </h1>
+            </div>
 
-<h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right"><Plus size={20}/></h1>
-
-
-</div>
             <div ref={chatScrollRef} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
-  {messages.length === 0 && (
-    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-      <h1 className="text-3xl theseason pulse">RICHACLE</h1>
-    </div>
-  )}
+              {messages.length === 0 && (
+                <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                  <h1 className="text-3xl theseason pulse">RICHACLE</h1>
+                </div>
+              )}
 
-
-
-          
               <AnimatePresence>
                 {messages.map((msg, i) => (
-                  <motion.div 
+                  <motion.div
                     initial={{ opacity: 0, y: 10 }}
                     animate={{ opacity: 1, y: 0 }}
-                    key={i} 
+                    key={i}
                     className={cn("flex flex-col gap-2", msg.role === "user" ? "items-end" : "items-start")}
                   >
                     {msg.stream ? (
-  <div className="w-full">
-    <AssistantMessage
-      text={msg.stream.text}
-      steps={msg.stream.steps}
-      searches={msg.stream.searches}
-      sources={msg.stream.sources}
-      streaming={msg.stream.streaming}
-    />
-  </div>
-) : typeof msg.content === 'string' ? (
-                      <div className={cn(
-                        "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
-                        msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
-                      )}>
-                       {msg.content.split(/(\Start Trade Setup)/gi).map((part, i) =>
-  /^\Start Trade Setup$/i.test(part) ? (
-    <span key={i} className="font-bold pulse">{part}</span>
-  ) : (
-    <span key={i}>{part}</span>
-  )
-)}
+                      <div className="w-full">
+                        <AssistantMessage
+                          text={msg.stream.text}
+                          steps={msg.stream.steps}
+                          searches={msg.stream.searches}
+                          sources={msg.stream.sources}
+                          streaming={msg.stream.streaming}
+                        />
+                      </div>
+                    ) : typeof msg.content === "string" ? (
+                      <div
+                        className={cn(
+                          "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
+                          msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
+                        )}
+                      >
+                        {splitMode(msg.content, "")}
                       </div>
                     ) : (
                       <div className="w-full">
-                        {React.isValidElement(msg.content) && msg.content.type === TradeWidget 
-                          ? React.cloneElement(msg.content as React.ReactElement<TradeWidgetProps>, { 
-                              disabled: i === activeTradeWidgetIndex 
-                                ? (isTrading || isExecuted || isRejected || !isWidgetActive) 
-                                : true,   
-                              onAccept: handleAccept, 
-                              price: isExecuted && confirmedEntryPrice 
-                                     ? confirmedEntryPrice.toString() 
-                                     : (currentPrice || "0.00") 
-                            }) 
+                        {React.isValidElement(msg.content) && msg.content.type === TradeWidget
+                          ? React.cloneElement(msg.content as React.ReactElement<TradeWidgetProps>, {
+                              disabled:
+                                i === activeTradeWidgetIndex
+                                  ? isTrading || isExecuted || isRejected || !isWidgetActive
+                                  : true,
+                              onAccept: handleAccept,
+                              price:
+                                isExecuted && confirmedEntryPrice
+                                  ? confirmedEntryPrice.toString()
+                                  : currentPrice || "0.00",
+                            })
                           : msg.content}
                       </div>
                     )}
@@ -2044,10 +2156,7 @@ const hi = Math.max(adverseLimit, favorableLimit);
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
                       <span className="relative inline-flex size-3 rounded-full bg-white"></span>
                     </span>
-
-                    {tradeStatusText && (
-                      <span className="text-white/40 pulse">{tradeStatusText}</span>
-                    )}
+                    {tradeStatusText && <span className="text-white/40 pulse">{tradeStatusText}</span>}
                   </motion.div>
                 )}
 
@@ -2056,8 +2165,8 @@ const hi = Math.max(adverseLimit, favorableLimit);
                     <span className="relative flex size-3">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
                       <span className="relative inline-flex size-3 rounded-full bg-white"></span>
-                    </span> 
-                    <span className=" text-white/40 pulse">Trading</span>
+                    </span>
+                    <span className="text-white/40 pulse">Trading</span>
                   </motion.div>
                 )}
                 {isClosing && (
@@ -2065,113 +2174,113 @@ const hi = Math.max(adverseLimit, favorableLimit);
                     <span className="relative flex size-3">
                       <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-white opacity-75"></span>
                       <span className="relative inline-flex size-3 rounded-full bg-white"></span>
-                    </span> 
-                    <span className=" text-white/40 pulse">Closing</span>
+                    </span>
+                    <span className="text-white/40 pulse">Closing</span>
                   </motion.div>
                 )}
               </AnimatePresence>
-             
             </div>
 
             <AnimatePresence>
-              {(
-                <motion.div 
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 10 }}
-                  className="p-4 "
-                >
-               <div className="relative bg-zinc-950 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
-
-                    <div className="relative w-full">
-                      {/* Highlighted text layer — purely visual, sits behind the textarea */}
-                      <div
-                        aria-hidden="true"
-                        className="absolute inset-0 w-full text-[14px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
-                        style={{ fontFamily: "inherit", lineHeight: "inherit" }}
-                      >
-                       {prompt.split(/(\Start Trade Setup)/gi).map((part, i) =>
-  /^\Start Trade Setup$/i.test(part) ? (
-    <span key={i} className="font-bold pulse">{part}</span>
-  ) : (
-    <span key={i} className="text-white">{part}</span>
-  )
-)}
-                        {prompt.length === 0 && <span className="text-white/50">Ask Richacle</span>}
-                      </div>
-
-                      {/* Actual textarea — text transparent, only caret/selection visible */}
-                     <textarea
-  ref={textareaRef}
-  rows={1}
-  maxLength={500}
-  value={prompt}
-  onChange={(e) => setPrompt(e.target.value)}
-  onKeyDown={(e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  }}
-  placeholder=""
-  className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
-/>
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 10 }}
+                className="p-4"
+              >
+                <div className="relative bg-zinc-950 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
+                  <div className="relative w-full">
+                    {/* Highlighted text layer: purely visual, sits behind the textarea */}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 w-full text-[14px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
+                      style={{ fontFamily: "inherit", lineHeight: "inherit" }}
+                    >
+                      {splitMode(prompt, "text-white")}
+                      {prompt.length === 0 && <span className="text-white/50">Ask Richacle</span>}
                     </div>
-                    <div className="flex justify-between items-center mt-auto">
-                      <div className="flex items-center gap-2">
-                        <div className="relative">
-                          <Plus
-                            size={40}
-                            onClick={() => setShowModeMenu(v => !v)}
-                            className="hover:bg-zinc-950 p-2 rounded-full cursor-pointer"
-                          />
-                          {showModeMenu && (
-                            <div className="absolute bottom-12 left-0 bg-[#141414] rounded-lg p-1 overflow-hidden z-50 min-w-[150px] shadow-xl">
-                              {["Start Trade Setup"].map((mode) => (
-  <button
-    key={mode}
-    onClick={() => insertMode(mode)}
-    className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
-  >
-    {mode}
-  </button>
-))}
-                            </div>
-                          )}
-                        </div>
 
-                        <ModelPicker
-  value={selectedModel}
-  onSelect={setSelectedModel}
-  isVerified={isVerified}
-  onLocked={() => {
-    toast("Upgrade your plan to unlock Top models.");
-    setShowPricing(true);
-  }}
-/>
-
-                      </div>
-                      <button 
-                        onClick={handleSend}
-                        disabled={!prompt.trim() || loading || isWidgetActive || isTrading || isClosing}
-                        className={`p-1.5 bg-white cursor-pointer text-black rounded-full  transition-all active:scale-90 shadow-xl ${!prompt.trim() || loading|| isWidgetActive || isTrading || isClosing ? "opacity-50 hover:opacity-50" : "hover:opacity-80"}`}
-                      >
-                        {loading || isWidgetActive || isTrading || isClosing ? <LoaderCircle className="animate-spin" size={16} strokeWidth={2.5} /> :  <ArrowUp size={16} strokeWidth={2.5} />}
-                      </button>
-                    </div>
+                    {/* Actual textarea: text is transparent, only the caret and selection show */}
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      maxLength={500}
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSend();
+                        }
+                      }}
+                      placeholder=""
+                      className="relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
+                    />
                   </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+                  <div className="flex justify-between items-center mt-auto">
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <Plus
+                          size={40}
+                          onClick={() => setShowModeMenu((v) => !v)}
+                          className="hover:bg-zinc-950 p-2 rounded-full cursor-pointer"
+                        />
+                        {showModeMenu && (
+                          <div className="absolute bottom-12 left-0 bg-[#141414] rounded-lg p-1 overflow-hidden z-50 min-w-[150px] shadow-xl">
+                            {[MODE_NAME].map((mode) => (
+                              <button
+                                key={mode}
+                                onClick={() => insertMode(mode)}
+                                className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
+                              >
+                                {mode}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
 
+                      <ModelPicker
+                        value={selectedModel}
+                        onSelect={setSelectedModel}
+                        isVerified={isVerified}
+                        onLocked={() => {
+                          toast("Upgrade your plan to unlock Top models.");
+                          setShowPricing(true);
+                        }}
+                      />
+                    </div>
+                    <button
+                      onClick={handleSend}
+                      disabled={!prompt.trim() || loading || isWidgetActive || isTrading || isClosing}
+                      className={`p-1.5 bg-white cursor-pointer text-black rounded-full transition-all active:scale-90 shadow-xl ${
+                        !prompt.trim() || loading || isWidgetActive || isTrading || isClosing
+                          ? "opacity-50 hover:opacity-50"
+                          : "hover:opacity-80"
+                      }`}
+                    >
+                      {loading || isWidgetActive || isTrading || isClosing ? (
+                        <LoaderCircle className="animate-spin" size={16} strokeWidth={2.5} />
+                      ) : (
+                        <ArrowUp size={16} strokeWidth={2.5} />
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </motion.div>
+            </AnimatePresence>
           </div>
 
-          <style dangerouslySetInnerHTML={{ __html: `
+          <style
+            dangerouslySetInnerHTML={{
+              __html: `
             .custom-scrollbar::-webkit-scrollbar { width: 4px; }
             .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
             .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.05); border-radius: 10px; }
             input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
-          `}} />
+          `,
+            }}
+          />
         </div>
       </div>
     </div>
