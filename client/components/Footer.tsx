@@ -195,10 +195,7 @@ export default function Footer() {
             </span>
           </div>
 
-          {/* Wordmark (centered) */}
-          <span className="theseason text-center text-4xl tracking-wide text-white">
-            RICHACLE
-          </span>
+           <img className="md:h-12 h-8" src="/logo.png" alt="logo"/>
 
           {/* Copyright */}
           <p className="text-center text-xs text-zinc-400 md:justify-self-end md:text-sm">

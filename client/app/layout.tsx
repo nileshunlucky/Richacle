@@ -18,7 +18,7 @@ export const metadata: Metadata = {
   title: "Richacle",
   description: "Richacle is a AI Trading Agent. Scans the Market, Deeply research, Analysis, Risk Manage and Execute Trades using Brokers and Exchanges API.", // FIX
   icons: {
-    icon: "/logo.png",
+    icon: "/icon.png",
   },
   manifest: "/manifest.json",
 };

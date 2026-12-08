@@ -52,8 +52,8 @@ export default function SignupPage() {
         <div>
         
           
-          <h1 className="text-2xl font-normal text-gray-900 mb-8">
-            Create a <Link href="/" > <span className="text-2xl text-black theseason">RICHACLE </span> 
+          <h1 className="text-2xl font-normal text-gray-900 mb-8 flex items-center gap-2">
+            Create a <Link href="/" >  <img className="md:h-8" src="/blogo.png" alt="logo"/>
         </Link>
                account to get started with our platform!
           </h1>
@@ -117,10 +117,11 @@ export default function SignupPage() {
       {/* Right Side - Signup Form */}
       <div className="w-full lg:w-1/2 bg-white flex flex-col">
         {/* Header */}
-        <header className="w-full px-8 py-6 flex items-center justify-end gap-3">
+        <header className="w-full px-8 py-6 flex items-center justify-between gap-3">
         {/* Brand Name */}
         <Link href="/" >
-        <h1 className="text-2xl text-black theseason flex md:hidden">RICHACLE</h1>
+       
+         <img className="md:hidden h-8" src="/blogo.png" alt="logo"/>
         </Link>
           <div className="text-sm text-gray-700">
             Have an account?{" "}

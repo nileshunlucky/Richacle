@@ -1761,11 +1761,7 @@ const handleClearMemory = async () => {
 {messages.length === 0 && (
   <div className="w-full justify-center items-center flex h-full">
  
-    <h1 
-      className="text-4xl  font-bold pulse"
-    >
-      RICHACLE
-    </h1>
+     <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
   </div>
 )}
        <div

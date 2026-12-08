@@ -12,6 +12,8 @@ import {
   ChevronDown,
   Search,
   Check,
+  Copy,
+  Loader2,
 } from "lucide-react";
 import { toast } from "sonner";
 import Pricing from "@/components/Pricing";
@@ -38,6 +40,25 @@ const cn = (...classes: (string | boolean | undefined | null)[]) =>
   classes.filter(Boolean).join(" ");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// fake placeholder credentials for the demo popup (nothing is sent anywhere)
+const randomKey = (n = 64) => {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+};
+
+const SERVER_IP = "15.252.188.100";
+const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
+
+const bnField =
+  "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
+const bnLabel = "px-1 text-[11px] uppercase tracking-wider text-white/40";
+
+const BinanceIcon = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
+  </svg>
+);
 
 const INTERVAL_SECS: Record<string, number> = {
   "1m": 60,
@@ -1338,6 +1359,14 @@ function VibeTradingUIContent() {
   const [showBinance, setShowBinance] = useState(false);
   const [bnKey, setBnKey] = useState("");
   const [bnSecret, setBnSecret] = useState("");
+  const [bnLoading, setBnLoading] = useState(false);
+  const [showBnTip, setShowBnTip] = useState(false);
+
+  // pre-fill random placeholder keys (client only, avoids hydration mismatch)
+  useEffect(() => {
+    setBnKey(randomKey(64));
+    setBnSecret(randomKey(64));
+  }, []);
 
   // paper balance shown in the nav bar (editable)
   const [balanceInput, setBalanceInput] = useState("2571.38");
@@ -1854,8 +1883,7 @@ function VibeTradingUIContent() {
             className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center"
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="md:h-10 h-8" src="/logo.png" alt="logo" />
-            RICHACLE
+             <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
           </h1>
 
           <div className="flex items-center gap-3">
@@ -1875,61 +1903,128 @@ function VibeTradingUIContent() {
               />
             </div>
 
-            
+           
 
             <div className="relative">
               <button
                 onClick={() => setShowBinance((v) => !v)}
                 className="flex items-center justify-center h-9 px-4 rounded-full transition-colors cursor-pointer text-sm font-semibold text-white"
               >
-                Binance
+                <p className="md:flex hidden">Binance</p>
+                <p className="flex md:hidden">
+                  <BinanceIcon className="h-5 w-5 text-white" />
+                </p>
               </button>
 
               <AnimatePresence>
                 {showBinance && (
-                  <motion.div
-                    initial={{ opacity: 0, y: -6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: -6 }}
-                    transition={{ duration: 0.15 }}
-                    className="absolute right-0 top-12 w-[300px] bg-[#0d0d0d] rounded-2xl p-4 space-y-3 shadow-2xl select-text"
-                  >
-                    <p className="text-sm font-semibold text-white">Binance Futures</p>
+                  <>
+                    {/* invisible layer: click outside to close */}
+                    <div className="fixed inset-0 z-40" onClick={() => setShowBinance(false)} />
 
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">API key</label>
-                      <input
-                        value={bnKey}
-                        onChange={(e) => setBnKey(e.target.value)}
-                        placeholder="Paste your API key"
-                        className="w-full bg-[#191b1b] rounded-lg p-2.5 text-xs text-white outline-none placeholder:text-white/20"
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className="text-[10px] uppercase tracking-wider text-white/30 px-1">API secret</label>
-                      <input
-                        type="password"
-                        value={bnSecret}
-                        onChange={(e) => setBnSecret(e.target.value)}
-                        placeholder="Paste your API secret"
-                        className="w-full bg-[#191b1b] rounded-lg p-2.5 text-xs text-white outline-none placeholder:text-white/20"
-                      />
-                    </div>
-
-                    <button
-                      disabled={!bnKey.trim() || !bnSecret.trim()}
-                      onClick={() => {
-                        toast("Binance Futures connected");
-                        setBnKey("");
-                        setBnSecret("");
-                        setShowBinance(false);
-                      }}
-                      className="w-full p-2.5 rounded-lg bg-white text-black text-xs font-semibold hover:brightness-110 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+                    <motion.div
+                      initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                      transition={{ duration: 0.15 }}
+                      className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl select-text"
                     >
-                      Connect
-                    </button>
-                  </motion.div>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <BinanceIcon className="h-4 w-4 text-white" />
+                          <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
+                        </div>
+                        <button
+                          onClick={() => setShowBinance(false)}
+                          aria-label="Close"
+                          className="cursor-pointer text-white/40 transition-colors hover:text-white"
+                        >
+                          <X size={16} />
+                        </button>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className={bnLabel}>API key</label>
+                        <input
+                          type="text"
+                          autoComplete="off"
+                          value={bnKey}
+                          onChange={(e) => setBnKey(e.target.value)}
+                          placeholder="Paste your API key"
+                          className={bnField}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className={bnLabel}>Secret key</label>
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={bnSecret}
+                          onChange={(e) => setBnSecret(e.target.value)}
+                          placeholder="Paste your API secret"
+                          className={bnField}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className={cn(bnLabel, "flex items-center gap-1.5")}>
+                          Whitelist this IP
+                          <Tooltip open={showBnTip || undefined}>
+                            <TooltipTrigger asChild>
+                              <button type="button" className="outline-none">
+                                <Info
+                                  onClick={() => window.innerWidth < 768 && setShowBnTip((v) => !v)}
+                                  size={12}
+                                  className="text-white/30 transition-colors hover:text-white/70"
+                                />
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent>
+                              <p>Copy this IP to Binance&apos;s IP restriction setting.</p>
+                            </TooltipContent>
+                          </Tooltip>
+                        </label>
+
+                        <div
+                          onClick={() => {
+                            navigator.clipboard.writeText(SERVER_IP);
+                            toast("IP copied");
+                          }}
+                          className="flex cursor-pointer items-center justify-between rounded-lg bg-white/5 px-3 py-2.5 text-sm transition-colors hover:bg-white/10"
+                        >
+                          <span className="text-white/90">{SERVER_IP}</span>
+                          <Copy size={14} className="text-white/40" />
+                        </div>
+                      </div>
+
+                      <button
+                        disabled={bnLoading || !bnKey.trim() || !bnSecret.trim()}
+                        onClick={async () => {
+                          setBnLoading(true);
+                          await sleep(900); // demo only: no request is made
+                          toast("Binance Connected");
+                          setShowBinance(false);
+                          setBnLoading(false);
+                        }}
+                        className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-white py-2.5 text-sm font-semibold text-black transition-all hover:bg-white/90 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+                      >
+                        {bnLoading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
+                      </button>
+
+                      <p className="border-t border-white/5 pt-3 text-center text-xs text-white/40">
+                        No Binance account?{" "}
+                        <a
+                          href={BINANCE_REF_LINK}
+                          target="_blank"
+                          rel="noopener noreferrer sponsored"
+                          className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+                        >
+                          Create one free
+                        </a>
+                      </p>
+                    </motion.div>
+                  </>
                 )}
               </AnimatePresence>
             </div>
@@ -2099,7 +2194,7 @@ function VibeTradingUIContent() {
             <div ref={chatScrollRef} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
               {messages.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <h1 className="text-3xl theseason pulse">RICHACLE</h1>
+                  <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
                 </div>
               )}
 

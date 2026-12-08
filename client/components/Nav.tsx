@@ -53,10 +53,9 @@ export default function Navbar() {
 
         {/* Centered Logo */}
         <Link href="/" className="justify-self-center text-center">
-          <h1 className="font-bold text-2xl md:text-4xl flex items-center">
-           <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
-            RICHACLE
-          </h1>
+         
+           <img className="md:h-12 h-8" src="/logo.png" alt="logo"/>
+            
         </Link>
 
         {/* Authentication */}

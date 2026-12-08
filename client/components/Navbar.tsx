@@ -227,7 +227,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
         
         <span className="font-bold md:text-3xl text-2xl flex items-center ">
          <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
-        RICHACLE</span>
+       </span>
 
         {/* Balance + connect button */}
         <div className="relative">
