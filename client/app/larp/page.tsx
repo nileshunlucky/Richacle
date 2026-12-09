@@ -76,10 +76,10 @@ const SIM_MAX_CANDLES = 6;
 const SIM_NOISE = 0.12; // bigger = bigger candles and wicks
 const SIM_WAVE = 0.12; // bigger = bigger pullbacks // the whole move uses only this many candles
 
-const MODE_NAME = "Start Trade Setup";
-const MODE_SPLIT = /(Start Trade Setup)/gi;
-const MODE_TEST = /^Start Trade Setup$/i;
-const AGENT_RE = /Start Trade Setup/i;
+const MODE_NAME = "Start Trading";
+const MODE_SPLIT = /(Start Trading)/gi;
+const MODE_TEST = /^Start Trading$/i;
+const AGENT_RE = /Start Trading/i;
 
 /* ───────────────────────── TYPES ───────────────────────── */
 
@@ -1716,12 +1716,13 @@ function VibeTradingUIContent() {
 
   /* ── FAKE RESEARCH FLOW (builds the trade setup, no real AI or API) ── */
   const handleSend = async () => {
-    if (!prompt.trim() || loading) return;
-    cancelRef.current = false;
+    const currentPrompt = (override ?? prompt).trim();
+  if (!currentPrompt || !email) return;
+  setLoading(true);
 
-    const currentPrompt = prompt;
+  const msgId = `ai-${Date.now()}`;
     const isAgent = AGENT_RE.test(currentPrompt);
-    const msgId = `ai-${Date.now()}`;
+    
 
     setLoading(true);
     setMessages((prev) => [
@@ -2194,7 +2195,7 @@ function VibeTradingUIContent() {
             <div ref={chatScrollRef} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
               {messages.length === 0 && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                  <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
+                  <img className=" h-10" src="/logo.png" alt="logo"/>
                 </div>
               )}
 
@@ -2283,6 +2284,18 @@ function VibeTradingUIContent() {
                 exit={{ opacity: 0, y: 10 }}
                 className="p-4"
               >
+                 {!loading && (
+     <button
+  onClick={() => handleSend("Start Trading")}
+  disabled={loading || isWidgetActive || isTrading || isClosing }
+  className="mb-3 w-full h-10 flex items-center justify-start gap-2 rounded-xl
+             text-white 
+             active:scale-[0.97] transition-all duration-150
+             cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+>
+  Start Trading
+</button>
+  )}
                 <div className="relative bg-zinc-950 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
                   <div className="relative w-full">
                     {/* Highlighted text layer: purely visual, sits behind the textarea */}
@@ -2346,7 +2359,7 @@ function VibeTradingUIContent() {
                       />
                     </div>
                     <button
-                      onClick={handleSend}
+                      onClick={() => handleSend()}
                       disabled={!prompt.trim() || loading || isWidgetActive || isTrading || isClosing}
                       className={`p-1.5 bg-white cursor-pointer text-black rounded-full transition-all active:scale-90 shadow-xl ${
                         !prompt.trim() || loading || isWidgetActive || isTrading || isClosing
