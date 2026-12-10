@@ -694,8 +694,9 @@ const AdvancedChart = memo(function AdvancedChart({
 
     const rect = overlayRef.current.getBoundingClientRect();
     const rawY = Math.min(Math.max(e.clientY - rect.top - dragOffsetYRef.current, 4), Math.max(4, rect.height - 4));
-    const rawPrice = seriesRef.current.coordinateToPrice(rawY);
-    if (rawPrice === null || !Number.isFinite(rawPrice)) return;
+    const rawPriceBranded = seriesRef.current.coordinateToPrice(rawY);
+if (rawPriceBranded === null || !Number.isFinite(rawPriceBranded)) return;
+const rawPrice: number = rawPriceBranded as number;
 
     const entry = lines.entry;
     const isBuy = lines.side.toUpperCase() === "BUY";
