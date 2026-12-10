@@ -46,6 +46,8 @@ const API = "https://api.richacle.com";
 const MIN_NOTIONAL = 100; // Binance minimum position value
 const MIN_TARGET = 101; // small buffer so rounding never lands under $100
 const MAX_SHARE = 0.95; // "Max" keeps 5% free for fees
+const MAX_LEV = 125;
+const LEV_MARKS = [1, 25, 50, 75, 100, 125];
 const RR = 3; // default take profit = 3x the stop distance
 
 // default stop distance (% of price) per chart timeframe
@@ -118,7 +120,7 @@ export default function QuickTrade({
   const [why, setWhy] = useState(false);
 
   const tradeInFlightRef = useRef(false);
-  const initializedRef = useRef(false);
+  const autoSetupDoneRef = useRef(false);
 
   const live = parseFloat(price || "") || 0;
   const locked = isExecuted || isTrading || isClosing;
@@ -128,31 +130,69 @@ export default function QuickTrade({
 
   const lev = Math.max(1, leverage);
   const notional = amt * lev;
-  const minMargin = Math.ceil((MIN_TARGET / lev) * 100) / 100;
+  const minMarginAtLev = Math.ceil((MIN_TARGET / lev) * 100) / 100;
+  const minPossibleMargin = Math.ceil((MIN_TARGET / MAX_LEV) * 100) / 100;
 
   const hasConnectedBalance = balance !== null && balance > 0;
   const maxAffordable =
     balance !== null ? Math.max(0, Math.floor(balance * MAX_SHARE * 100) / 100) : null;
-  const minShortfall = maxAffordable !== null && minMargin > maxAffordable;
-  const exceedsBalance = balance !== null && amt > balance + 1e-9;
 
+  // True only when balance literally cannot cover $100 notional even at 125x leverage
+  const trulyInsufficientBalance =
+    maxAffordable !== null && maxAffordable * MAX_LEV < MIN_NOTIONAL;
+
+  const exceedsBalance = balance !== null && amt > balance + 1e-9;
   const lowNotional = notional < MIN_NOTIONAL;
   const hasTpSl = num(tp) > 0 && num(sl) > 0;
 
+  // Active entry price follows live market price whenever unlocked
+  const activeEntry = !locked && live > 0 ? live : entry || live;
+
   const fixLev: number | null =
-    amt > 0 && notional < MIN_NOTIONAL
+    amt > 0 && !exceedsBalance && lowNotional
       ? (() => {
           const needed = Math.ceil(MIN_TARGET / amt);
-          return needed >= 1 && needed <= 125 && needed !== lev ? needed : null;
+          return needed >= 1 && needed <= MAX_LEV && needed !== lev ? needed : null;
         })()
       : null;
 
-  const canFix = !exceedsBalance && (fixLev !== null || (minShortfall && balance !== null));
+  const canFix =
+    hasConnectedBalance &&
+    !trulyInsufficientBalance &&
+    (exceedsBalance || fixLev !== null || lowNotional);
 
   const canTrade =
     isExecuted || (!locked && hasConnectedBalance && !lowNotional && !exceedsBalance && hasTpSl);
 
-  /* ---------------- helper: fit min trade using leverage ---------------- */
+  const levPct = ((lev - 1) / (MAX_LEV - 1)) * 100;
+
+  /* ---------------- auto-setup amount + leverage for a ready-to-trade min position ---------------- */
+  const buildAutoSetup = (avail: number | null): { nextAmt: string; nextLev: number } => {
+    const capMargin =
+      avail !== null ? Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100) : null;
+
+    if (capMargin !== null && capMargin <= 0) {
+      return { nextAmt: "", nextLev: 1 };
+    }
+
+    if (capMargin !== null) {
+      const targetMargin = Math.min(MIN_TARGET, capMargin);
+      const neededLev = Math.ceil(MIN_TARGET / Math.max(targetMargin, 0.01));
+      const nextLev = Math.min(MAX_LEV, Math.max(1, neededLev));
+
+      let nextAmt = targetMargin;
+      if (nextAmt * nextLev < MIN_TARGET) {
+        nextAmt = Math.min(capMargin, Math.ceil((MIN_TARGET / nextLev) * 100) / 100);
+      }
+      return {
+        nextAmt: String(Number(nextAmt.toFixed(2))),
+        nextLev,
+      };
+    }
+
+    return { nextAmt: String(MIN_TARGET), nextLev: 1 };
+  };
+
   const applyMinWithLeverage = (currentAmt: number, avail: number | null) => {
     const capMargin =
       avail !== null ? Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100) : null;
@@ -162,12 +202,19 @@ export default function QuickTrade({
       return;
     }
 
-    const baseAmt =
-      currentAmt > 0 ? currentAmt : capMargin !== null ? Math.min(MIN_TARGET, capMargin) : MIN_TARGET;
-    const neededLev = Math.ceil(MIN_TARGET / Math.max(baseAmt, 0.01));
-    const nextLev = Math.min(125, Math.max(1, neededLev));
+    const usableAmt =
+      capMargin !== null && currentAmt > capMargin
+        ? capMargin
+        : currentAmt > 0
+        ? currentAmt
+        : capMargin !== null
+        ? Math.min(MIN_TARGET, capMargin)
+        : MIN_TARGET;
 
-    let nextAmt = baseAmt;
+    const neededLev = Math.ceil(MIN_TARGET / Math.max(usableAmt, 0.01));
+    const nextLev = Math.min(MAX_LEV, Math.max(1, neededLev));
+
+    let nextAmt = usableAmt;
     if (nextAmt * nextLev < MIN_TARGET) {
       const targetAmt = Math.ceil((MIN_TARGET / nextLev) * 100) / 100;
       nextAmt = capMargin !== null ? Math.min(targetAmt, capMargin) : targetAmt;
@@ -179,28 +226,69 @@ export default function QuickTrade({
 
   const handleChipClick = (id: Chip) => {
     setChip(id);
-    if (id === "min" && lowNotional) {
+    if (id === "min") {
       applyMinWithLeverage(amt, balance);
     }
   };
 
   const handleAutoFix = () => {
+    if (!hasConnectedBalance || trulyInsufficientBalance) return;
+    if (exceedsBalance && maxAffordable !== null) {
+      applyMinWithLeverage(maxAffordable, balance);
+      setChip("min");
+      return;
+    }
     if (fixLev !== null) {
       setLeverage(fixLev);
       setChip(null);
       return;
     }
-    if (minShortfall && balance !== null) {
-      handleChipClick("min");
-    }
+    applyMinWithLeverage(amt, balance);
+    setChip("min");
   };
 
-  /* ---------------- first load setup ---------------- */
+  /* ---------------- auto-fix automatically before ever showing insufficient balance ---------------- */
   useEffect(() => {
-    if (initializedRef.current) return;
-    initializedRef.current = true;
-    applyMinWithLeverage(0, null);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    if (locked || !hasConnectedBalance || trulyInsufficientBalance) return;
+
+    // If current margin exceeds balance, clamp to affordable margin and auto-adjust leverage
+    if (exceedsBalance && maxAffordable !== null && maxAffordable > 0) {
+      applyMinWithLeverage(maxAffordable, balance);
+      return;
+    }
+
+    // If current amount * leverage < $100, auto-raise leverage (or adjust margin) when possible
+    if (amt > 0 && lowNotional) {
+      const neededLev = Math.ceil(MIN_TARGET / amt);
+      if (neededLev >= 1 && neededLev <= MAX_LEV) {
+        setLeverage(neededLev);
+      } else if (maxAffordable !== null && maxAffordable > 0) {
+        applyMinWithLeverage(maxAffordable, balance);
+      }
+    }
+  }, [amt, lev, balance, hasConnectedBalance, trulyInsufficientBalance, exceedsBalance, lowNotional, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------------- first load & real balance auto-setup ---------------- */
+  useEffect(() => {
+    if (locked) return;
+
+    if (!autoSetupDoneRef.current && balance === null) {
+      autoSetupDoneRef.current = true;
+      const { nextAmt, nextLev } = buildAutoSetup(null);
+      setLeverage(nextLev);
+      setAmount(nextAmt);
+      setChip("min");
+      return;
+    }
+
+    if (balance !== null && balance > 0 && (!autoSetupDoneRef.current || chip === "min")) {
+      const { nextAmt, nextLev } = buildAutoSetup(balance);
+      autoSetupDoneRef.current = true;
+      setLeverage(nextLev);
+      setAmount(nextAmt);
+      setChip("min");
+    }
+  }, [balance, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------------- real Binance balance ---------------- */
   useEffect(() => {
@@ -233,20 +321,7 @@ export default function QuickTrade({
 
   /* ---------------- amount chips (follow leverage + real balance) ---------------- */
   useEffect(() => {
-    if (!chip || locked) return;
-    if (chip === "min") {
-      if (maxAffordable !== null) {
-        if (maxAffordable <= 0) {
-          setAmount("");
-          return;
-        }
-        const chosen = Math.min(minMargin, maxAffordable);
-        setAmount(String(Number(chosen.toFixed(2))));
-      } else {
-        setAmount(String(minMargin));
-      }
-      return;
-    }
+    if (!chip || locked || chip === "min") return;
 
     if (balance && balance > 0) {
       const share = chip === "max" ? MAX_SHARE : Number(chip) / 100;
@@ -254,11 +329,16 @@ export default function QuickTrade({
       if (v > 0) setAmount(String(v));
       else setAmount("");
     }
-  }, [chip, lev, balance, maxAffordable, minMargin, locked]);
+  }, [chip, balance, locked]);
 
-  /* ---------------- default 1:3 TP/SL on the live price ---------------- */
+  /* ---------------- default 1:3 TP/SL & live entry sync ---------------- */
   useEffect(() => {
-    if (mode !== "auto" || locked || !live) return;
+    if (locked || !live) return;
+    setEntry(live);
+    if (drawn) {
+      onLinesChange({ entry: live });
+    }
+    if (mode !== "auto") return;
     const risk = live * (SL_PCT[timeframe] ?? 0.005);
     setSl(fmt(isBuy ? live - risk : live + risk));
     setTp(fmt(isBuy ? live + RR * risk : live - RR * risk));
@@ -318,18 +398,27 @@ export default function QuickTrade({
 
       const d = json.trade_data;
       const next: Side = d.side === "SELL" ? "SELL" : "BUY";
+      const liveEntry = live > 0 ? live : Number(d.entry_price) || 0;
+
+      // Keep the AI's TP/SL distance anchored to the live market price so entry matches market
+      const rawEntry = Number(d.entry_price) || liveEntry;
+      const tpOffset = rawEntry > 0 ? Number(d.tp) - rawEntry : 0;
+      const slOffset = rawEntry > 0 ? Number(d.sl) - rawEntry : 0;
+      const nextTp = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + tpOffset)) : Number(d.tp);
+      const nextSl = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + slOffset)) : Number(d.sl);
+
       setSide(next);
-      setTp(fmt(d.tp));
-      setSl(fmt(d.sl));
+      setTp(fmt(nextTp));
+      setSl(fmt(nextSl));
       setMode("custom");
-      setEntry(d.entry_price);
+      setEntry(liveEntry);
       setDrawn(true);
       setWhy(false);
       setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
       onSignal({
-        entry: d.entry_price,
-        tp: d.tp,
-        sl: d.sl,
+        entry: liveEntry,
+        tp: nextTp,
+        sl: nextSl,
         side: next,
         amount: amt,
         leverage: lev,
@@ -346,15 +435,15 @@ export default function QuickTrade({
     setSide(next);
     if (mode === "auto") return; // defaults recalculate on their own
 
-    // custom levels: mirror around entry so they stay on the right side
-    const ref = drawn && entry > 0 ? entry : live;
+    // custom levels: mirror around live entry so they stay on the right side
+    const ref = activeEntry;
     const t = num(tp);
     const s = num(sl);
     const nt = t > 0 && ref > 0 ? Number(fmt(2 * ref - t)) : t;
     const ns = s > 0 && ref > 0 ? Number(fmt(2 * ref - s)) : s;
     if (t > 0) setTp(fmt(nt));
     if (s > 0) setSl(fmt(ns));
-    if (drawn) onLinesChange({ side: next, tp: nt, sl: ns });
+    if (drawn) onLinesChange({ side: next, entry: ref, tp: nt, sl: ns });
   };
 
   const editLevel = (kind: "tp" | "sl", v: string) => {
@@ -400,10 +489,9 @@ export default function QuickTrade({
 
     tradeInFlightRef.current = true;
     const entryPrice = live || entry;
+    setEntry(entryPrice);
     let drewHere = false;
     if (!drawn) {
-      // put the position box on the chart so it is tracked after the order
-      setEntry(entryPrice);
       setDrawn(true);
       drewHere = true;
       onSignal({
@@ -414,6 +502,8 @@ export default function QuickTrade({
         amount: amt,
         leverage: lev,
       });
+    } else {
+      onLinesChange({ entry: entryPrice });
     }
 
     try {
@@ -568,23 +658,27 @@ export default function QuickTrade({
         </button>
       </div>
 
-      {/* New user / balance / min-notional helper + single Auto fix button */}
+      {/* Balance / connection / min-notional helper + single Auto fix button */}
       {!locked && (!hasConnectedBalance ? (
         <p className="mt-1.5 px-1 text-[11px] font-medium text-zinc-400">
           Connect Binance or add funds to start trading ($100 min position)
         </p>
-      ) : (lowNotional || exceedsBalance || minShortfall) ? (
+      ) : trulyInsufficientBalance ? (
+        <p className="mt-1.5 px-1 text-[11px] font-medium text-[#FF1744]">
+          Insufficient balance · Need at least ${minPossibleMargin.toFixed(2)} at {MAX_LEV}x for $100 min
+        </p>
+      ) : (lowNotional || exceedsBalance) ? (
         <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[11px]">
           <span className="font-medium text-[#FF1744] min-w-0">
-            {minShortfall || exceedsBalance
-              ? `Insufficient balance · Need $${minMargin.toFixed(2)} at ${lev}x for $100 min`
-              : "Need $100 min position · Tap Min or raise leverage"}
+            {exceedsBalance
+              ? `Exceeds available balance ($${fmtMoney(balance ?? 0)})`
+              : `Need $100 min position · $${minMarginAtLev.toFixed(2)} at ${lev}x`}
           </span>
           {canFix && (
             <button
               type="button"
               onClick={handleAutoFix}
-              className="shrink-0 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold transition-colors"
+              className="shrink-0 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold transition-colors"
             >
               Auto fix
             </button>
@@ -614,7 +708,7 @@ export default function QuickTrade({
         })}
       </div>
 
-      {/* Leverage + required TP / SL */}
+      {/* Leverage custom track + required TP / SL */}
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
@@ -625,18 +719,52 @@ export default function QuickTrade({
             className="overflow-hidden"
           >
             <div className="pt-2.5 space-y-2">
-              <div className="h-10 flex items-center gap-3 px-3.5 rounded-xl bg-zinc-900/85">
-                <span className="text-xs text-zinc-400 w-[70px] shrink-0">Leverage</span>
-                <input
-                  disabled={locked}
-                  type="range"
-                  min={1}
-                  max={125}
-                  step={1}
-                  value={leverage}
-                  onChange={(e) => setLeverage(parseInt(e.target.value))}
-                  className="flex-1 min-w-0 accent-zinc-200 cursor-pointer"
-                />
+              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-zinc-400">
+                  <span>Leverage</span>
+                  
+                </div>
+
+                <div className="relative px-1 py-2">
+                  <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
+                    <div
+                      className="absolute left-0 top-0 h-full rounded-full bg-white transition-all"
+                      style={{ width: `${levPct}%` }}
+                    />
+                    <div
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black shadow transition-all"
+                      style={{ left: `${levPct}%` }}
+                    />
+                    {LEV_MARKS.map((v) => (
+                      <div
+                        key={v}
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-white/30"
+                        style={{
+                          left: `${((v - 1) / (MAX_LEV - 1)) * 100}%`,
+                          background: "#ffffff",
+                        }}
+                      />
+                    ))}
+                  </div>
+
+                  <input
+                    disabled={locked}
+                    type="range"
+                    min={1}
+                    max={MAX_LEV}
+                    step={1}
+                    value={lev}
+                    onChange={(e) => setLeverage(parseInt(e.target.value, 10))}
+                    aria-label="Leverage"
+                    className="absolute inset-0 w-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
+                  />
+                </div>
+
+                <div className="flex justify-between text-[9px] text-white/25 px-1 tabular-nums">
+                  {LEV_MARKS.map((v) => (
+                    <span key={v}>{v}x</span>
+                  ))}
+                </div>
               </div>
 
               {(

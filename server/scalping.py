@@ -32,15 +32,16 @@ class Signal(BaseModel):
     side: str        # BUY or SELL
     stop_loss: float
     confidence: int
-    reason: str      # one short sentence
+    reason: str      # 2-3 short sentences with specific indicator context
     basis: str       # indicators used, a few words
 
 
 SYSTEM = (
     "You are a crypto futures scalping engine. From the live indicators pick BUY or SELL "
     "for a quick trade. Always pick a side. stop_loss is a price: below price for BUY, above "
-    "for SELL, about 1-1.5x ATR away. confidence is 0-100. reason is ONE short plain sentence. "
-    "basis names the indicators used in under 8 words."
+    "for SELL, about 1-1.5x ATR away. confidence is 0-100. reason must be 2 to 3 short, "
+    "clear sentences explaining the trend, momentum (RSI/EMAs), and key levels (20-bar high/low "
+    "or ATR)—avoid vague filler. basis names the indicators used in under 8 words."
 )
 
 
