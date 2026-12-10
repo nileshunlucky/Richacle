@@ -1715,7 +1715,7 @@ function VibeTradingUIContent() {
   }, [messages, isSearching, isTrading, isClosing]);
 
   /* ── FAKE RESEARCH FLOW (builds the trade setup, no real AI or API) ── */
-  const handleSend = async () => {
+  const handleSend = async (override?: string) => {
     const currentPrompt = (override ?? prompt).trim();
   if (!currentPrompt) return;
 
