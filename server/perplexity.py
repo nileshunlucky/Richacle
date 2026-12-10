@@ -1,34 +1,3 @@
-"""
-chat_router.py (v2)
-===================
-Streaming chat router for Richacle.
-
-Credit costs (1 credit = ~Rs 0.10 of your API budget, 1000 credits = Rs 100):
-    chat / price -> 1     research -> 25     trade agent -> 50
-
-Cost safety:
-    - credits are charged BEFORE the request runs (atomic, never negative)
-    - web searches are hard-capped per request (max_tool_calls)
-    - output length is capped per request (max_output_tokens)
-    - credits are refunded if nothing was delivered
-
-SSE events (POST /api/chat):
-    {"type": "status", "stage": "scanning|searching|analysing|risk", "label": "..."}
-    {"type": "search", "query": "..."}
-    {"type": "source", "url": "...", "title": "...", "domain": "..."}
-    {"type": "token",  "text": "..."}
-    {"type": "trade",  "trade_data": {...}}
-    {"type": "error",  "message": "..."}
-    {"type": "done",   "intent": "...", "wants_to_trade": bool, "trade_data": {...}|null}
-
-Env:
-    OPENAI_API_KEY        required
-    OPENAI_MODEL_FAST     default gpt-4o-mini
-    OPENAI_MODEL_SEARCH   default gpt-4o-mini
-    OPENAI_MODEL_AGENT    default gpt-4o-mini  (gpt-4o costs ~4x more per agent run;
-                                                if you switch, raise CREDIT_COST["trade"] to ~200)
-"""
-
 import asyncio
 import json
 import os
