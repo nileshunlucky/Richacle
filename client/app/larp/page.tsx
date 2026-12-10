@@ -1717,14 +1717,13 @@ function VibeTradingUIContent() {
   /* ── FAKE RESEARCH FLOW (builds the trade setup, no real AI or API) ── */
   const handleSend = async () => {
     const currentPrompt = (override ?? prompt).trim();
-  if (!currentPrompt || !email) return;
-  setLoading(true);
+  if (!currentPrompt) return;
 
   const msgId = `ai-${Date.now()}`;
-    const isAgent = AGENT_RE.test(currentPrompt);
-    
+  const isAgent = AGENT_RE.test(currentPrompt);
 
-    setLoading(true);
+  setLoading(true);
+
     setMessages((prev) => [
       ...prev,
       { role: "user", content: currentPrompt },
