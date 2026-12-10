@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, memo, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import Link from "next/link";
-
+import QuickTrade, { type QuickLines } from "@/components/QuickTrade";
 import Navbar from "@/components/Navbar"
 
 import Journal from "@/components/Journal";
@@ -1661,6 +1661,19 @@ function VibeTradingUIContent() {
     }
   };
 
+  const drawQuickSignal = React.useCallback((l: QuickLines) => {
+  setIsRejected(false);
+  setIsWidgetActive(true);   // lets the user drag TP/SL on the chart
+  setChartTpSl(null);
+  setActiveLines({ ...l, startTime: Math.floor(Date.now() / 1000) });
+}, []);
+
+const clearQuickSignal = React.useCallback(() => {
+  setActiveLines(null);
+  setChartTpSl(null);
+  setIsWidgetActive(false);
+}, []);
+
   const handleReject = () => {
     setIsWidgetActive(false);
     setActiveLines(null);
@@ -1994,6 +2007,27 @@ function VibeTradingUIContent() {
             }}
             symbolLocked={isExecuted}
           />
+
+          <QuickTrade
+    email={email}
+    symbol={activeSymbol}
+    timeframe={activeTimeframe}
+    price={currentPrice}
+    isExecuted={isExecuted}
+    isTrading={isTrading}
+    isClosing={isClosing}
+    externalTpSl={chartTpSl}
+    onSignal={drawQuickSignal}
+    onLinesChange={handleTradeWidgetChange}
+    onClear={clearQuickSignal}
+    onTrade={handleAccept}
+    onClose={() => handleCloseOrder(activeSymbol)}
+    onOutOfCredits={() => {
+      toast("You've run out of credits. Please upgrade your plan.");
+      redirectToUpgrade();
+    }}
+  />
+
         </div>
 
         {/* RIGHT SIDE: 30% */}

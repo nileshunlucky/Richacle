@@ -213,14 +213,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
 
   return (
     <nav className="w-full bg-black">
-    <div className="w-full flex items-center justify-center bg-red-800 text-white text-center px-4 py-3 font-semibold mb-5">
-  Get Up to 50% OFF on Subscriptions (Limited Offer for First 100 users Only!) <button
-                onClick={promptUpgrade}
-                className="flex items-center cursor-pointer justify-center px-4 py-1.5 underline text-sm text-white transition-colors font-semibold"
-              >
-                Claim Now
-              </button>
-</div>
+
       {/* Top bar */}
       <div className="flex justify-between md:px-12 px-3 py-3 h-12 items-center bg-transparent">
         {/* Logo */}
