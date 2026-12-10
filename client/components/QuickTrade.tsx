@@ -117,15 +117,20 @@ export default function QuickTrade({
   } | null>(null);
   const [why, setWhy] = useState(false);
 
+  const tradeInFlightRef = useRef(false);
+  const initializedRef = useRef(false);
+
   const live = parseFloat(price || "") || 0;
   const locked = isExecuted || isTrading || isClosing;
   const busy = isTrading || isClosing;
   const isBuy = side === "BUY";
   const amt = num(amount);
-  const notional = amt * leverage;
 
   const lev = Math.max(1, leverage);
+  const notional = amt * lev;
   const minMargin = Math.ceil((MIN_TARGET / lev) * 100) / 100;
+
+  const hasConnectedBalance = balance !== null && balance > 0;
   const maxAffordable =
     balance !== null ? Math.max(0, Math.floor(balance * MAX_SHARE * 100) / 100) : null;
   const minShortfall = maxAffordable !== null && minMargin > maxAffordable;
@@ -133,11 +138,76 @@ export default function QuickTrade({
 
   const lowNotional = notional < MIN_NOTIONAL;
   const hasTpSl = num(tp) > 0 && num(sl) > 0;
-  const canTrade = isExecuted || (!locked && !lowNotional && !exceedsBalance && hasTpSl);
+
+  const fixLev: number | null =
+    amt > 0 && notional < MIN_NOTIONAL
+      ? (() => {
+          const needed = Math.ceil(MIN_TARGET / amt);
+          return needed >= 1 && needed <= 125 && needed !== lev ? needed : null;
+        })()
+      : null;
+
+  const canFix = !exceedsBalance && (fixLev !== null || (minShortfall && balance !== null));
+
+  const canTrade =
+    isExecuted || (!locked && hasConnectedBalance && !lowNotional && !exceedsBalance && hasTpSl);
+
+  /* ---------------- helper: fit min trade using leverage ---------------- */
+  const applyMinWithLeverage = (currentAmt: number, avail: number | null) => {
+    const capMargin =
+      avail !== null ? Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100) : null;
+
+    if (capMargin !== null && capMargin <= 0) {
+      setAmount("");
+      return;
+    }
+
+    const baseAmt =
+      currentAmt > 0 ? currentAmt : capMargin !== null ? Math.min(MIN_TARGET, capMargin) : MIN_TARGET;
+    const neededLev = Math.ceil(MIN_TARGET / Math.max(baseAmt, 0.01));
+    const nextLev = Math.min(125, Math.max(1, neededLev));
+
+    let nextAmt = baseAmt;
+    if (nextAmt * nextLev < MIN_TARGET) {
+      const targetAmt = Math.ceil((MIN_TARGET / nextLev) * 100) / 100;
+      nextAmt = capMargin !== null ? Math.min(targetAmt, capMargin) : targetAmt;
+    }
+
+    setLeverage(nextLev);
+    setAmount(String(Number(nextAmt.toFixed(2))));
+  };
+
+  const handleChipClick = (id: Chip) => {
+    setChip(id);
+    if (id === "min" && lowNotional) {
+      applyMinWithLeverage(amt, balance);
+    }
+  };
+
+  const handleAutoFix = () => {
+    if (fixLev !== null) {
+      setLeverage(fixLev);
+      setChip(null);
+      return;
+    }
+    if (minShortfall && balance !== null) {
+      handleChipClick("min");
+    }
+  };
+
+  /* ---------------- first load setup ---------------- */
+  useEffect(() => {
+    if (initializedRef.current) return;
+    initializedRef.current = true;
+    applyMinWithLeverage(0, null);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------------- real Binance balance ---------------- */
   useEffect(() => {
-    if (!email) return;
+    if (!email) {
+      setBalance(null);
+      return;
+    }
     let alive = true;
     (async () => {
       try {
@@ -145,9 +215,15 @@ export default function QuickTrade({
         fd.append("email", email);
         const res = await fetch(`${API}/api/balance`, { method: "POST", body: fd });
         const json = await res.json();
-        if (alive && res.ok) setBalance(Number(json.available_balance) || 0);
+        if (!alive) return;
+        if (res.ok && json && json.available_balance !== undefined && json.available_balance !== null) {
+          const parsed = Number(json.available_balance);
+          setBalance(Number.isFinite(parsed) ? parsed : 0);
+        } else {
+          setBalance(0);
+        }
       } catch {
-        /* no keys connected, chips stay disabled */
+        if (alive) setBalance(0);
       }
     })();
     return () => {
@@ -294,10 +370,23 @@ export default function QuickTrade({
   };
 
   const trade = async () => {
-    if (isExecuted) return onClose();
+    if (tradeInFlightRef.current) return;
+    if (isExecuted) {
+      tradeInFlightRef.current = true;
+      try {
+        await onClose();
+      } finally {
+        tradeInFlightRef.current = false;
+      }
+      return;
+    }
+
     if (!canTrade) return;
 
     if (!(amt > 0)) return void toast("Enter an amount");
+    if (!hasConnectedBalance) {
+      return void toast("Connect Binance or add funds to trade");
+    }
     if (exceedsBalance) {
       return void toast(`Insufficient balance. Available: $${fmtMoney(balance ?? 0)}`);
     }
@@ -309,6 +398,7 @@ export default function QuickTrade({
     if (!(num(tp) > 0)) return void toast("Enter a take profit");
     if (!(num(sl) > 0)) return void toast("Enter a stop loss");
 
+    tradeInFlightRef.current = true;
     const entryPrice = live || entry;
     let drewHere = false;
     if (!drawn) {
@@ -326,19 +416,23 @@ export default function QuickTrade({
       });
     }
 
-    const res = await onTrade({
-      symbol,
-      side,
-      leverage: String(lev),
-      amount: String(amt),
-      tp,
-      sl,
-      entry: entryPrice,
-    });
+    try {
+      const res = await onTrade({
+        symbol,
+        side,
+        leverage: String(lev),
+        amount: String(amt),
+        tp,
+        sl,
+        entry: entryPrice,
+      });
 
-    if (res === false && drewHere) {
-      onClear();
-      setDrawn(false);
+      if (res === false && drewHere) {
+        onClear();
+        setDrawn(false);
+      }
+    } finally {
+      tradeInFlightRef.current = false;
     }
   };
 
@@ -346,64 +440,50 @@ export default function QuickTrade({
 
   return (
     <div
-      className="md:hidden bg-black px-3.5 pt-3 text-zinc-100 select-none"
+      className="md:hidden w-full max-w-full overflow-x-hidden bg-black px-3.5 pt-3 text-zinc-100 select-none"
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
       {/* Row 1: AI + connected SELL / BUY with live market price */}
-      <div className="flex items-stretch gap-2">
+      <div className="flex items-stretch gap-2 min-w-0">
         <button
-  onClick={getSignal}
-  disabled={aiLoading || locked || !email}
-  className="relative w-12 h-[54px] shrink-0 flex items-center justify-center
-    rounded-xl overflow-hidden
-    bg-gradient-to-br from-[#FFFFFF] via-[#E4E4E7] to-[#A1A1AA]
-    text-[#18181B] font-extrabold tracking-wide
-    
-    shadow-[0_3px_14px_rgba(255,255,255,0.12)]
-    hover:shadow-[0_0_22px_rgba(228,228,231,0.3)]
-    hover:brightness-105
-    active:scale-95
-    transition-all duration-300
-    disabled:opacity-35 disabled:cursor-not-allowed"
->
-  {aiLoading ? (
-    <LoaderCircle
-      size={18}
-      className="animate-spin"
-      strokeWidth={2.5}
-    />
-  ) : (
-    "AI"
-  )}
-</button>
+          onClick={getSignal}
+          disabled={aiLoading || locked || !email}
+          className="w-12 h-[54px] shrink-0 flex items-center justify-center rounded-xl bg-white text-black text-xs font-bold tracking-wider active:scale-95 transition disabled:opacity-35"
+        >
+          {aiLoading ? <LoaderCircle size={16} className="animate-spin" strokeWidth={2.5} /> : "AI"}
+        </button>
 
-        <div className="flex-1 flex items-stretch gap-0">
+        <div className="flex-1 min-w-0 flex items-stretch gap-0">
           <button
             onClick={() => switchSide("SELL")}
             disabled={locked}
             className={cn(
-              "flex-1 h-[54px] flex flex-col items-center justify-center rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all",
+              "flex-1 min-w-0 h-[54px] flex flex-col items-center justify-center rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all",
               !isBuy
                 ? "bg-[#FF1744]/18 text-[#FF1744]"
                 : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
             )}
           >
             <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80">SELL</span>
-            <span className="text-[15px] font-semibold tabular-nums mt-0.5">{priceLabel}</span>
+            <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full px-1">
+              {priceLabel}
+            </span>
           </button>
 
           <button
             onClick={() => switchSide("BUY")}
             disabled={locked}
             className={cn(
-              "flex-1 h-[54px] flex flex-col items-center justify-center rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all",
+              "flex-1 min-w-0 h-[54px] flex flex-col items-center justify-center rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all",
               isBuy
                 ? "bg-blue-500/18 text-blue-400"
                 : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
             )}
           >
             <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80">BUY</span>
-            <span className="text-[15px] font-semibold tabular-nums mt-0.5">{priceLabel}</span>
+            <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full px-1">
+              {priceLabel}
+            </span>
           </button>
         </div>
       </div>
@@ -417,7 +497,7 @@ export default function QuickTrade({
           >
             <span className="font-medium">Why AI chose {note.side}</span>
             <span className="flex items-center gap-1.5">
-              <span className="text-zinc-100 font-semibold tabular-nums">Win rate {note.confidence}%</span>
+              <span className="text-zinc-100 font-semibold tabular-nums">{note.confidence}%</span>
               <ChevronDown
                 size={14}
                 className={cn("text-zinc-500 transition-transform duration-200", why && "rotate-180")}
@@ -439,7 +519,7 @@ export default function QuickTrade({
                   {!locked && (
                     <button
                       onClick={clearSignal}
-                      className="mt-2 text-[11px] font-medium underline text-zinc-400 hover:text-zinc-200 transition-colors"
+                      className="mt-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
                     >
                       Clear signal
                     </button>
@@ -451,10 +531,10 @@ export default function QuickTrade({
         </div>
       )}
 
-      {/* Row 2: amount + leverage */}
-      <div className="flex items-center gap-2 mt-2">
-        <div className="flex-1 h-11 flex items-center gap-1.5 px-3.5 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
-          <span className="text-zinc-500 text-base font-medium">$</span>
+      {/* Row 2: amount + leverage (constrained to stay inside mobile viewport) */}
+      <div className="flex items-center gap-2 mt-2 min-w-0">
+        <div className="flex-1 min-w-0 h-11 flex items-center gap-1.5 px-3 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
+          <span className="text-zinc-500 text-base font-medium shrink-0">$</span>
           <input
             disabled={locked}
             inputMode="decimal"
@@ -464,10 +544,10 @@ export default function QuickTrade({
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
             placeholder="Amount"
-            className="flex-1 min-w-0 bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
+            className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
           />
           {balance !== null && (
-            <span className="text-[11px] text-zinc-500 tabular-nums shrink-0">
+            <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
               Avail {fmtMoney(balance)}
             </span>
           )}
@@ -476,11 +556,11 @@ export default function QuickTrade({
         <button
           onClick={() => setOpen((v) => !v)}
           className={cn(
-            "h-11 shrink-0 flex items-center gap-1 px-3.5 rounded-xl text-base font-semibold tabular-nums transition-colors",
+            "h-11 shrink-0 whitespace-nowrap flex items-center gap-1 px-3 rounded-xl text-sm font-semibold tabular-nums transition-colors",
             open ? "bg-zinc-800 text-white" : "bg-zinc-900/85 text-zinc-200 hover:bg-zinc-900"
           )}
         >
-          {leverage}x
+          <span>{leverage}x</span>
           <ChevronDown
             size={14}
             className={cn("text-zinc-500 transition-transform duration-200", open && "rotate-180")}
@@ -488,14 +568,29 @@ export default function QuickTrade({
         </button>
       </div>
 
-      {/* Low amount / insufficient balance message under Amount */}
-      {!locked && (lowNotional || exceedsBalance || minShortfall) && (
-        <p className="mt-1.5 px-1 text-[11px] font-medium text-[#FF1744]">
-          {minShortfall || exceedsBalance
-            ? `Insufficient balance · Need $${minMargin.toFixed(2)} at ${lev}x for $100 min`
-            : "Need $100 min position · Tap Min or raise leverage"}
+      {/* New user / balance / min-notional helper + single Auto fix button */}
+      {!locked && (!hasConnectedBalance ? (
+        <p className="mt-1.5 px-1 text-[11px] font-medium text-zinc-400">
+          Connect Binance or add funds to start trading ($100 min position)
         </p>
-      )}
+      ) : (lowNotional || exceedsBalance || minShortfall) ? (
+        <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-medium text-[#FF1744] min-w-0">
+            {minShortfall || exceedsBalance
+              ? `Insufficient balance · Need $${minMargin.toFixed(2)} at ${lev}x for $100 min`
+              : "Need $100 min position · Tap Min or raise leverage"}
+          </span>
+          {canFix && (
+            <button
+              type="button"
+              onClick={handleAutoFix}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold transition-colors"
+            >
+              Auto fix
+            </button>
+          )}
+        </div>
+      ) : null)}
 
       {/* Amount chips */}
       <div className="grid grid-cols-5 gap-1.5 mt-2 p-1 rounded-xl bg-zinc-950">
@@ -504,8 +599,8 @@ export default function QuickTrade({
           return (
             <button
               key={c.id}
-              disabled={locked || (c.id !== "min" && !balance)}
-              onClick={() => setChip(c.id)}
+              disabled={locked || (c.id !== "min" && !hasConnectedBalance)}
+              onClick={() => handleChipClick(c.id)}
               className={cn(
                 "h-7 rounded-lg text-[11px] font-semibold transition-all disabled:opacity-30",
                 active
@@ -531,7 +626,7 @@ export default function QuickTrade({
           >
             <div className="pt-2.5 space-y-2">
               <div className="h-10 flex items-center gap-3 px-3.5 rounded-xl bg-zinc-900/85">
-                <span className="text-xs text-zinc-400 w-[70px]">Leverage</span>
+                <span className="text-xs text-zinc-400 w-[70px] shrink-0">Leverage</span>
                 <input
                   disabled={locked}
                   type="range"
@@ -540,7 +635,7 @@ export default function QuickTrade({
                   step={1}
                   value={leverage}
                   onChange={(e) => setLeverage(parseInt(e.target.value))}
-                  className="flex-1 accent-zinc-200 cursor-pointer"
+                  className="flex-1 min-w-0 accent-zinc-200 cursor-pointer"
                 />
               </div>
 
