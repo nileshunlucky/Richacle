@@ -1470,7 +1470,7 @@ function VibeTradingUIContent() {
             <img className="md:h-10 h-8" src="/logo.png" alt="logo" />
           </h1>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center">
             <div className="flex items-center text-sm font-semibold text-white tabular-nums">
               <span>$</span>
               <input
@@ -1508,7 +1508,7 @@ function VibeTradingUIContent() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: -6, scale: 0.98 }}
                       transition={{ duration: 0.15 }}
-                      className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl select-text"
+                      className="absolute -right-12 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[300px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl"
                     >
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2">
@@ -1734,11 +1734,7 @@ function VibeTradingUIContent() {
           {/* LEFT: chart + Quick Trade. Phone/narrow = stacked, laptop = side by side */}
           <div className="flex-[7] flex flex-col md:flex-row min-w-0 min-h-0 relative">
             <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-              {simPrice !== null && (
-                <div className="absolute top-5 right-24 z-30 text-[10px] font-semibold text-white/50 pointer-events-none">
-                  SIMULATED
-                </div>
-              )}
+            
               <AdvancedChart
                 symbol={activeSymbol}
                 tradeLines={activeLines}
