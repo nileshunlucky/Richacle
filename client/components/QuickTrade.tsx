@@ -40,6 +40,7 @@ interface QuickTradeProps {
   }) => Promise<number | boolean | void>;
   onClose: () => void;
   onOutOfCredits: () => void;
+  setup?: { symbol: string; side: string; tp: number; sl: number; leverage?: number; entry?: number; seq: number } | null;
 }
 
 const API = "https://api.richacle.com";
@@ -96,6 +97,7 @@ export default function QuickTrade({
   onTrade,
   onClose,
   onOutOfCredits,
+  setup,
 }: QuickTradeProps) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
@@ -118,6 +120,16 @@ export default function QuickTrade({
     confidence: number;
   } | null>(null);
   const [why, setWhy] = useState(false);
+
+  const [isDesktop, setIsDesktop] = useState(false);
+useEffect(() => {
+  const mq = window.matchMedia("(min-width: 768px)");
+  const f = () => setIsDesktop(mq.matches);
+  f();
+  mq.addEventListener("change", f);
+  return () => mq.removeEventListener("change", f);
+}, []);
+const expanded = open || isDesktop;
 
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
@@ -361,6 +373,21 @@ export default function QuickTrade({
     resetSignal();
   }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+  if (!setup || locked) return;
+  const next: Side = String(setup.side).toUpperCase() === "SELL" ? "SELL" : "BUY";
+  const entryPx = live > 0 ? live : setup.entry || 0;
+  setSide(next);
+  setTp(fmt(setup.tp));
+  setSl(fmt(setup.sl));
+  if (setup.leverage) setLeverage(Math.min(MAX_LEV, Math.max(1, Math.round(setup.leverage))));
+  setMode("custom");
+  setEntry(entryPx);
+  setDrawn(true);
+  setWhy(false);
+  onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: lev });
+}, [setup?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const wasExecuted = useRef(false);
   useEffect(() => {
     if (wasExecuted.current && !isExecuted) resetSignal();
@@ -530,52 +557,52 @@ export default function QuickTrade({
 
   return (
     <div
-      className="md:hidden w-full max-w-full overflow-x-hidden bg-black px-3.5 pt-3 text-zinc-100 select-none"
+      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 pt-3 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:border-l md:border-white/10 md:pt-4"
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
-      {/* Row 1: AI + connected SELL / BUY with live market price */}
-      <div className="flex items-stretch gap-2 min-w-0">
+      {/* Row 1: connected SELL / BUY split button with AI centered in the middle */}
+      <div className="relative flex items-stretch gap-0 min-w-0">
         <button
-          onClick={getSignal}
-          disabled={aiLoading || locked || !email}
-          className="w-12 h-[54px] shrink-0 flex items-center justify-center rounded-xl bg-white text-black text-xs font-bold tracking-wider active:scale-95 transition disabled:opacity-35"
+          onClick={() => switchSide("SELL")}
+          disabled={locked}
+          className={cn(
+            "flex-1 min-w-0 h-[56px] flex flex-col items-start justify-center pl-3.5 pr-9 rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all",
+            !isBuy
+              ? "bg-[#FF1744]/18 text-[#FF1744]"
+              : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
+          )}
         >
-          {aiLoading ? <LoaderCircle size={16} className="animate-spin" strokeWidth={2.5} /> : "AI"}
+          <span className="text-[11px] font-semibold tracking-wide opacity-90">Sell</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+            {priceLabel}
+          </span>
         </button>
 
-        <div className="flex-1 min-w-0 flex items-stretch gap-0">
-          <button
-            onClick={() => switchSide("SELL")}
-            disabled={locked}
-            className={cn(
-              "flex-1 min-w-0 h-[54px] flex flex-col items-center justify-center rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all",
-              !isBuy
-                ? "bg-[#FF1744]/18 text-[#FF1744]"
-                : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
-            )}
-          >
-            <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80">SELL</span>
-            <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full px-1">
-              {priceLabel}
-            </span>
-          </button>
+        <button
+          type="button"
+          onClick={getSignal}
+          disabled={aiLoading || locked || !email}
+          aria-label="Get AI trade signal"
+          className="w-10 h-7 shrink-0 rounded-lg bg-white text-black text-xs font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition disabled:bg-zinc-400 -mx-5 self-center z-10"
+        >
+          {aiLoading ? <LoaderCircle size={14} className="animate-spin" strokeWidth={2.5} /> : "AI"}
+        </button>
 
-          <button
-            onClick={() => switchSide("BUY")}
-            disabled={locked}
-            className={cn(
-              "flex-1 min-w-0 h-[54px] flex flex-col items-center justify-center rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all",
-              isBuy
-                ? "bg-blue-500/18 text-blue-400"
-                : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
-            )}
-          >
-            <span className="text-[10px] font-semibold uppercase tracking-wider opacity-80">BUY</span>
-            <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full px-1">
-              {priceLabel}
-            </span>
-          </button>
-        </div>
+        <button
+          onClick={() => switchSide("BUY")}
+          disabled={locked}
+          className={cn(
+            "flex-1 min-w-0 h-[56px] flex flex-col items-end justify-center pr-3.5 pl-9 rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all",
+            isBuy
+              ? "bg-blue-500/18 text-blue-400"
+              : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
+          )}
+        >
+          <span className="text-[11px] font-semibold tracking-wide opacity-90">Buy</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+            {priceLabel}
+          </span>
+        </button>
       </div>
 
       {/* AI reason dropdown */}
@@ -587,7 +614,7 @@ export default function QuickTrade({
           >
             <span className="font-medium">Why AI chose {note.side}</span>
             <span className="flex items-center gap-1.5">
-              <span className="text-zinc-100 font-semibold tabular-nums">{note.confidence}%</span>
+              <span className="text-zinc-100 font-semibold tabular-nums">Win Rate {note.confidence}%</span>
               <ChevronDown
                 size={14}
                 className={cn("text-zinc-500 transition-transform duration-200", why && "rotate-180")}
@@ -710,7 +737,7 @@ export default function QuickTrade({
 
       {/* Leverage custom track + required TP / SL */}
       <AnimatePresence initial={false}>
-        {open && (
+        {expanded && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
