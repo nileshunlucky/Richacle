@@ -18,6 +18,7 @@ import type { AgentStep, ChatSource } from "@/lib/chatStream";
 
 const cn = (...classes: (string | boolean | undefined | null)[]) => classes.filter(Boolean).join(" ");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
 // fake placeholder credentials for the demo popup (nothing is sent anywhere)
 const randomKey = (n = 64) => {
@@ -50,14 +51,70 @@ const INTERVAL_SECS: Record<string, number> = {
 // GAME MODE tuning
 const SIM_TICK_MS = 700; // how often the simulated price updates
 const SIM_TICKS_PER_CANDLE = 20; // ticks per candle (one candle ~ 14 seconds)
-const SIM_MAX_CANDLES = 6; // the whole move uses only this many candles
-const SIM_NOISE = 0.12; // bigger = bigger candles and wicks
-const SIM_WAVE = 0.12; // bigger = bigger pullbacks
+const SIM_MAX_CANDLES = 9; // max candles drawn per trade (longer paths need more)
+const SIM_NOISE = 0.1; // bigger = bigger candles and wicks
+const SIM_WAVE = 0.08; // bigger = bigger pullbacks
+const SIM_LIMIT = 0.92; // price never goes past 92% of the way to TP or SL (so it never touches them)
 
-const MODE_NAME = "Start Trading";
-const MODE_SPLIT = /(Start Trading)/gi;
-const MODE_TEST = /^Start Trading$/i;
-const AGENT_RE = /Start Trading/i;
+// A path is a list of [tick, progress] waypoints.
+// progress:  0 = entry,  +1 = take profit,  -1 = stop loss
+type Waypoint = [number, number];
+
+const buildSimPath = (): Waypoint[] => {
+  const r = Math.random();
+
+  // 30%: straight toward TP
+  if (r < 0.3) {
+    return [
+      [0, 0],
+      [40, rand(0.2, 0.35)],
+      [100, rand(0.55, 0.8)],
+    ];
+  }
+
+  // 40%: goes against you, close to SL (never hits), then recovers close to TP
+  if (r < 0.7) {
+    const dip = rand(0.55, 0.85);
+    return [
+      [0, 0],
+      [12, rand(0.03, 0.1)],
+      [45, -dip],
+      [62, -dip * rand(0.7, 1)],
+      [130, rand(0.65, 0.86)],
+    ];
+  }
+
+  // 30%: pumps first, drops close to SL (never hits), then climbs close to TP
+  const pump = rand(0.3, 0.5);
+  const dip = rand(0.55, 0.85);
+  return [
+    [0, 0],
+    [28, pump],
+    [62, -dip],
+    [78, -dip * rand(0.8, 1)],
+    [145, rand(0.7, 0.87)],
+  ];
+};
+
+// smooth (cosine) interpolation between waypoints
+const pathAt = (wp: Waypoint[], t: number) => {
+  if (t <= wp[0][0]) return wp[0][1];
+  for (let i = 1; i < wp.length; i++) {
+    if (t <= wp[i][0]) {
+      const [t0, v0] = wp[i - 1];
+      const [t1, v1] = wp[i];
+      const u = (t - t0) / (t1 - t0);
+      const s = (1 - Math.cos(Math.PI * u)) / 2;
+      return v0 + (v1 - v0) * s;
+    }
+  }
+  return wp[wp.length - 1][1];
+};
+
+const MODE_NAME = "Trade";
+const MODE_SPLIT = /(Trade)/gi;
+const MODE_TEST = /^Trade$/i;
+const AGENT_RE = /Trade/i;
 
 /* ───────────────────────── TYPES ───────────────────────── */
 
@@ -80,7 +137,7 @@ interface AdvancedChartProps {
   onIntervalChange?: (interval: string) => void;
   onClose?: () => void;
   canClose?: boolean;
-  simPrice?: number | null; // GAME MODE: simulated price (null = use the real feed)
+  simPrice?: number | null; // GAME MODE: simulated price (null = trade not running)
 }
 
 interface TradeParams {
@@ -228,7 +285,7 @@ const SymbolPicker = memo(function SymbolPicker({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-3 w-80 bg-[#0d0d0d] rounded-2xl shadow-2xl overflow-hidden">
+        <div className="absolute top-full left-0 mt-3 w-65 bg-[#0d0d0d] rounded-2xl shadow-2xl overflow-hidden">
           <div className="flex items-center gap-2 px-3 py-3">
             <Search size={14} className="text-white/40" />
             <input
@@ -313,8 +370,11 @@ const AdvancedChart = memo(function AdvancedChart({
   const simRef = useRef<{
     baseTime: number;
     ticks: number;
+    startIdx: number;
     candles: { time: number; open: number; high: number; low: number; close: number }[];
   } | null>(null);
+  const simRunningRef = useRef(false);
+  const lastTradeRunningRef = useRef(false);
 
   const container = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -327,7 +387,7 @@ const AdvancedChart = memo(function AdvancedChart({
   const [isChartReady, setIsChartReady] = useState(false);
   const [futureCandlesBox] = useState(44);
   const [livePrice, setLivePrice] = useState<number | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [reloadKey] = useState(0);
 
   const timeframes = ["1m", "5m", "15m", "1h", "4h", "1d"];
 
@@ -508,13 +568,17 @@ const AdvancedChart = memo(function AdvancedChart({
     return () => cancelAnimationFrame(rafId);
   }, [tradeLines, isChartReady]);
 
-  // history + real Binance live feed
+  // history + real Binance live feed (reloads only when symbol / timeframe changes)
   useEffect(() => {
     if (!isChartReady || !seriesRef.current) return;
 
     let isCurrent = true;
     const intervalSecs = INTERVAL_SECS[interval] || 900;
     const binanceSymbol = symbol.replace("/", "").toUpperCase();
+
+    // new symbol / timeframe: forget the simulated chart and go back to real data
+    simRef.current = null;
+    simRunningRef.current = false;
 
     if (wsRef.current) {
       wsRef.current.onmessage = null;
@@ -572,7 +636,8 @@ const AdvancedChart = memo(function AdvancedChart({
             low: parseFloat(k.l),
             close,
           };
-          if (simPriceRef.current != null) return; // game mode: ignore real ticks
+          // game mode: once a simulation exists, stay on the simulated chart
+          if (simPriceRef.current != null || simRef.current) return;
           currentChartTimeRef.current = k.t / 1000;
           onPriceUpdate(close.toFixed(2));
           setLivePrice(close);
@@ -615,15 +680,12 @@ const AdvancedChart = memo(function AdvancedChart({
     };
   }, [isChartReady, symbol, interval, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // GAME MODE: draw the simulated price as realistic candles
+  // GAME MODE: draw the simulated price as realistic candles (kept after the trade closes)
   useEffect(() => {
     simPriceRef.current = simPrice ?? null;
 
     if (simPrice == null) {
-      if (simRef.current) {
-        simRef.current = null;
-        setReloadKey((k) => k + 1); // reload the real candles
-      }
+      simRunningRef.current = false; // trade ended: keep the candles, don't reload
       return;
     }
     if (!seriesRef.current || !lastCandleRef.current) return;
@@ -631,12 +693,35 @@ const AdvancedChart = memo(function AdvancedChart({
     const secs = INTERVAL_SECS[interval] || 900;
 
     if (!simRef.current) {
-      simRef.current = { baseTime: lastCandleRef.current.time, ticks: 0, candles: [] };
+      simRef.current = { baseTime: lastCandleRef.current.time, ticks: 0, startIdx: 0, candles: [] };
     }
     const sim = simRef.current;
 
-    // after the last allowed candle, keep updating it instead of adding more
-    const idx = Math.min(SIM_MAX_CANDLES - 1, Math.floor(sim.ticks / SIM_TICKS_PER_CANDLE));
+    // trade running = capped candles, idle market = candles keep coming forever
+    const tradeRunning = !!latestTradeLinesRef.current;
+    const justEndedTrade = !tradeRunning && lastTradeRunningRef.current;
+    if (simRunningRef.current && lastTradeRunningRef.current !== tradeRunning) {
+      simRunningRef.current = false; // trade started or ended: begin a fresh run of candles
+    }
+    lastTradeRunningRef.current = tradeRunning;
+
+    // new run: continue after the candles already drawn
+    if (!simRunningRef.current) {
+      simRunningRef.current = true;
+      if (justEndedTrade && sim.candles.length > 0) {
+        // trade just closed (TP / SL / manual): keep forming the same candle for a few
+        // seconds (HOLD ticks x SIM_TICK_MS), then the next candle starts
+        const hold = 4 + Math.floor(Math.random() * 3); // 4-6 ticks = about 3-5 seconds
+        sim.startIdx = sim.candles.length - 1;
+        sim.ticks = SIM_TICKS_PER_CANDLE - hold;
+      } else {
+        sim.ticks = 0;
+        sim.startIdx = sim.candles.length;
+      }
+    }
+
+    const step = Math.floor(sim.ticks / SIM_TICKS_PER_CANDLE);
+    const idx = sim.startIdx + (tradeRunning ? Math.min(SIM_MAX_CANDLES - 1, step) : step);
     sim.ticks++;
 
     let candle = sim.candles[idx];
@@ -656,6 +741,8 @@ const AdvancedChart = memo(function AdvancedChart({
     const all = seriesRef.current.data() as any[];
     const real = all.filter((x: any) => x.time < sim.baseTime);
     const lastTime = sim.baseTime + secs * idx;
+    currentChartTimeRef.current = lastTime; // the next trade's TP/SL zone starts here
+
     const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
       time: (lastTime + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
       open: simPrice,
@@ -1076,6 +1163,9 @@ function VibeTradingUIContent() {
   const [gameMode] = useState(true);
   const [simPrice, setSimPrice] = useState<number | null>(null);
   const linesRef = useRef<TradeLines | null>(null);
+  const [hasSim, setHasSim] = useState(false); // true after the first simulated trade (price keeps moving after close)
+  const forcingRef = useRef(false); // logo click: forcing the price to TP
+  const forceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Edit-settings panel
   const [config, setConfig] = useState<DemoConfig>(DEFAULT_CONFIG);
@@ -1151,6 +1241,7 @@ function VibeTradingUIContent() {
   const applySetup = React.useCallback((d: any) => {
     if (d.symbol && d.symbol !== activeSymbolRef.current) {
       setCurrentPrice(null);
+      setHasSim(false);
       setActiveSymbol(d.symbol);
     }
     setPendingSetup({
@@ -1195,38 +1286,44 @@ function VibeTradingUIContent() {
     if (tpHit || slHit) {
       hasClosedRef.current = true;
       handleCloseOrder(activeSymbol, tpHit ? tp : sl);
-      if (tpHit) toast(`TAKE PROFIT HIT ${tp}`);
-      else toast.error(`STOP LOSS HIT ${sl}`);
+      
     }
   }, [currentPrice, isExecuted, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
   linesRef.current = activeLines;
 
-  /* ── GAME MODE: simulated price that drifts toward TP but never touches it ── */
+  /* ── GAME MODE: simulated price (never touches TP or SL) ──
+     Each trade picks a random path (see buildSimPath):
+       - straight toward TP
+       - dips close to SL, then recovers close to TP
+       - pumps, dips close to SL, then climbs close to TP
+     progress: 0 = entry, +1 = TP, -1 = SL, clamped at ±SIM_LIMIT */
   useEffect(() => {
     if (!gameMode || !isExecuted || !linesRef.current) {
       setSimPrice(null);
       return;
     }
     const { entry, tp, sl } = linesRef.current;
-    const target = 0.5 + Math.random() * 0.3; // ends 50%-80% of the way to TP
-    const adverse = entry + (sl - entry) * 0.5; // never goes past half way to SL
-    const favorable = entry + (tp - entry) * 0.88; // never touches TP
-    const lo = Math.min(adverse, favorable);
-    const hi = Math.max(adverse, favorable);
     const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
+    setHasSim(true);
+    forcingRef.current = false;
 
-    const settleAt = SIM_TICKS_PER_CANDLE * SIM_MAX_CANDLES;
+    const path = buildSimPath();
+    const settleAt = path[path.length - 1][0];
+
     let t = 0;
     let walk = 0;
     const id = setInterval(() => {
+      if (forcingRef.current) return; // logo click took over the price
       t++;
-      const calm = t > settleAt ? 0.2 : 1;
+      const calm = t > settleAt ? 0.25 : 1;
       walk = walk * 0.92 + (Math.random() - 0.5) * SIM_NOISE * calm;
-      const base = target * (1 - Math.exp(-t / 35));
       const wave = Math.sin(t / 14) * SIM_WAVE * Math.min(1, t / 30) * calm;
-      const prog = base + wave + walk;
-      const p = Math.min(hi, Math.max(lo, entry + (tp - entry) * prog));
+      const prog = Math.max(-SIM_LIMIT, Math.min(SIM_LIMIT, pathAt(path, t) + wave + walk));
+
+      // prog > 0 moves toward TP, prog < 0 moves toward SL (works for BUY and SELL)
+      const p = prog >= 0 ? entry + (tp - entry) * prog : entry + (entry - sl) * prog;
+
       setSimPrice(p);
       setCurrentPrice(p.toFixed(decimals));
     }, SIM_TICK_MS);
@@ -1236,6 +1333,67 @@ function VibeTradingUIContent() {
       setSimPrice(null);
     };
   }, [gameMode, isExecuted]);
+
+  /* ── IDLE: after a trade closes the price keeps moving like a real market ── */
+  useEffect(() => {
+    if (!gameMode || isExecuted) return;
+    if (!hasSim) {
+      setSimPrice(null); // back to the real feed
+      return;
+    }
+    let p = parseFloat(currentPriceRef.current || "");
+    if (!p) return;
+    const decimals = p >= 100 ? 2 : p >= 1 ? 4 : 6;
+    let drift = 0;
+    const id = setInterval(() => {
+      drift = drift * 0.95 + (Math.random() - 0.5) * 0.00012; // slow trend that changes direction
+      p = p * (1 + drift + (Math.random() - 0.5) * 0.0008); // small random noise
+      setSimPrice(p);
+      setCurrentPrice(p.toFixed(decimals));
+    }, SIM_TICK_MS);
+    return () => clearInterval(id);
+  }, [gameMode, isExecuted, hasSim]);
+
+  /* ── LOGO CLICK during a trade: price runs to TP, then the normal auto close happens ── */
+  useEffect(
+    () => () => {
+      if (forceTimerRef.current) clearInterval(forceTimerRef.current);
+    },
+    []
+  );
+
+  const handleHitTp = () => {
+    const lines = linesRef.current;
+    if (!lines || forcingRef.current || isClosing) return;
+    forcingRef.current = true;
+
+    const { entry, tp } = lines;
+    const start = parseFloat(currentPriceRef.current || "") || entry;
+    const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
+    const steps = 14;
+    let i = 0;
+
+    const id = setInterval(() => {
+      if (!linesRef.current) {
+        clearInterval(id); // position was closed meanwhile
+        return;
+      }
+      i++;
+      let p: number;
+      if (i >= steps) {
+        p = tp + (tp - entry) * 0.02; // tiny overshoot so TP is guaranteed to trigger
+        clearInterval(id);
+      } else {
+        const u = i / steps;
+        const ease = 1 - Math.pow(1 - u, 2);
+        const noise = (Math.random() - 0.5) * Math.abs(tp - entry) * 0.06 * (1 - u);
+        p = start + (tp - start) * ease * 0.97 + noise;
+      }
+      setSimPrice(p);
+      setCurrentPrice(p.toFixed(decimals));
+    }, 180);
+    forceTimerRef.current = id;
+  };
 
   /* ── PAPER TRADE: OPEN ── */
   const handleAccept = async (tradeParams: TradeParams) => {
@@ -1450,7 +1608,7 @@ function VibeTradingUIContent() {
   const splitMode = (text: string, baseClass: string) =>
     text.split(MODE_SPLIT).map((part, i) =>
       MODE_TEST.test(part) ? (
-        <span key={i} className="font-bold pulse">
+        <span key={i} className="font-bold">
           {part}
         </span>
       ) : (
@@ -1465,7 +1623,7 @@ function VibeTradingUIContent() {
   return (
     <div className="flex flex-col overflow-hidden h-[100dvh]">
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-          <h1 onClick={openEdit} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
+          <h1 onClick={() => (isExecuted ? handleHitTp() : openEdit())} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="md:h-10 h-8" src="/logo.png" alt="logo" />
           </h1>
@@ -1732,25 +1890,7 @@ function VibeTradingUIContent() {
           )}
 
           {/* LEFT: chart + Quick Trade. Phone/narrow = stacked, laptop = side by side */}
-          <div className="flex-[7] flex flex-col md:flex-row min-w-0 min-h-0 relative">
-            <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-            
-              <AdvancedChart
-                symbol={activeSymbol}
-                tradeLines={activeLines}
-                onPriceUpdate={setCurrentPrice}
-                simPrice={simPrice}
-                onIntervalChange={setActiveTimeframe}
-                onClose={() => handleCloseOrder(activeSymbol)}
-                canClose={isExecuted && !isClosing}
-                onSymbolChange={(s) => {
-                  setCurrentPrice(null);
-                  setActiveSymbol(s);
-                }}
-                symbolLocked={isExecuted}
-              />
-            </div>
-
+          <div className="flex-[7] flex flex-col-reverse md:flex-row min-w-0 min-h-0 relative">
             <QuickTradeDemo
               symbol={activeSymbol}
               timeframe={activeTimeframe}
@@ -1773,6 +1913,26 @@ function VibeTradingUIContent() {
               onTrade={handleAccept}
               onClose={() => handleCloseOrder(activeSymbol)}
             />
+            <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+              <AdvancedChart
+                symbol={activeSymbol}
+                tradeLines={activeLines}
+                onPriceUpdate={setCurrentPrice}
+                simPrice={simPrice}
+                onIntervalChange={(tf) => {
+                  setActiveTimeframe(tf);
+                  setHasSim(false);
+                }}
+                onClose={() => handleCloseOrder(activeSymbol)}
+                canClose={isExecuted && !isClosing}
+                onSymbolChange={(s) => {
+                  setCurrentPrice(null);
+                  setHasSim(false);
+                  setActiveSymbol(s);
+                }}
+                symbolLocked={isExecuted}
+              />
+            </div>
           </div>
 
           {/* RIGHT: chat */}
@@ -1854,15 +2014,7 @@ function VibeTradingUIContent() {
             </div>
 
             <div className="p-4">
-              {!loading && (
-                <button
-                  onClick={() => handleSend(MODE_NAME)}
-                  disabled={loading || isTrading || isClosing}
-                  className="mb-3 w-full h-10 flex items-center justify-start gap-2 rounded-xl text-white active:scale-[0.97] transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {MODE_NAME}
-                </button>
-              )}
+              
               <div className="relative bg-zinc-950 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
                 <div className="relative w-full">
                   {/* highlighted text layer (visual only) */}
