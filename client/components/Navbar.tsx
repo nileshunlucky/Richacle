@@ -246,12 +246,19 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                 </button>
               </>
             ) : (
-              <button
-                onClick={promptUpgrade}
-                className="flex items-center cursor-pointer justify-center px-4 py-1.5 text-sm text-white transition-colors font-semibold"
-              >
-                Upgrade
-              </button>
+              <div className="relative inline-flex">
+  <button
+    onClick={promptUpgrade}
+    className="flex items-center cursor-pointer justify-center px-4 py-1.5 text-sm text-white transition-colors font-semibold"
+  >
+    Upgrade
+  </button>
+
+  <span className="absolute -top-0 -right-0 flex items-center justify-center">
+    <span className="absolute w-5 h-5 bg-red-500 rounded-full"></span>
+    <span className="relative text-xs">🎁</span>
+  </span>
+</div>
             )}
 
             <Link href="/dashboard?agent=true" className="md:hidden flex">
