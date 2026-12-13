@@ -18,6 +18,7 @@ const API_BASE = "https://api.richacle.com";
 
 // 👇 put YOUR Binance referral link here
 const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
+const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
 
 const BinanceIcon = ({ className }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
@@ -373,6 +374,17 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                       className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
                     >
                       Create one free
+                    </a>
+                  </p>
+                  <p className=" text-center text-xs text-white/70">
+                    Need any help or issue?{" "}
+                    <a
+                      href={GMAIL_LINK}
+                      target="_blank"
+                      rel="noopener noreferrer sponsored"
+                      className="text-white underline decoration-white/50 underline-offset-2 hover:decoration-white"
+                    >
+                      Help & Support
                     </a>
                   </p>
                 </motion.div>

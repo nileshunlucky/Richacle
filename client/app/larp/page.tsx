@@ -34,6 +34,7 @@ const randomKey = (n = 64) => {
 
 const SERVER_IP = "15.252.188.100";
 const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
+const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
 
 const bnField =
   "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
@@ -1713,6 +1714,17 @@ useEffect(() => {
                         Create one free
                       </a>
                     </p>
+                    <p className=" text-center text-xs text-white/70">
+                    Need any help or issue?{" "}
+                    <a
+                      href={GMAIL_LINK}
+                      target="_blank"
+                      rel="noopener noreferrer sponsored"
+                      className="text-white underline decoration-white/50 underline-offset-2 hover:decoration-white"
+                    >
+                      Help & Support
+                    </a>
+                  </p>
                   </motion.div>
                 </>
               )}

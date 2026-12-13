@@ -96,47 +96,21 @@ const BLOBS = [
 ]
 
 function LavaBackground() {
-  const reduce = useReducedMotion()
-
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-      {/* breathing base glow */}
-      <motion.div
-        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_40%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]"
-        animate={reduce ? undefined : { opacity: [0.75, 1, 0.75] }}
-        transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
-      />
+      {/* static base glow */}
+      <div className="absolute inset-0 bg-[radial-gradient(ellipse_90%_40%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]" />
 
-      {/* moving lava blobs */}
+      {/* static lava blobs */}
       {BLOBS.map((b, i) => (
-        <motion.div
+        <div
           key={i}
-          className={`absolute rounded-full mix-blend-screen will-change-transform ${b.className}`}
-          animate={
-            reduce
-              ? undefined
-              : {
-                  x: b.x,
-                  y: b.y,
-                  scale: b.scale,
-                  borderRadius: [
-                    "50% 50% 50% 50%",
-                    "62% 38% 55% 45%",
-                    "42% 58% 40% 60%",
-                    "50% 50% 50% 50%",
-                  ],
-                }
-          }
-          transition={{ duration: b.duration, repeat: Infinity, ease: "easeInOut", delay: i * -2.5 }}
+          className={`absolute rounded-full mix-blend-screen ${b.className}`}
         />
       ))}
 
       {/* hot line along the bottom edge */}
-      <motion.div
-        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent"
-        animate={reduce ? undefined : { opacity: [0.6, 1, 0.6] }}
-        transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-      />
+      <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent" />
 
       {/* keep the top pure black */}
       <div className="absolute inset-x-0 top-0 h-1/2 bg-gradient-to-b from-black via-black/80 to-transparent" />

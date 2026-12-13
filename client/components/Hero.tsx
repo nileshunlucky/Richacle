@@ -1,11 +1,24 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, ChevronDown, LoaderCircle, Search, Sparkles, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  LoaderCircle,
+  Play,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
 import Link from "next/link";
-import { AnimatePresence, motion, useReducedMotion, type Variants } from "framer-motion";
+import { AnimatePresence, motion, type Variants } from "framer-motion";
 
-/* ───────────────────────── Types ───────────────────────── */
+/* ───────────────────────── Config & Types ───────────────────────── */
+
+// Google Drive requires the `/preview` embed endpoint (must be shared as "Anyone with the link")
+const DEMO_VIDEO_URL =
+  "https://drive.google.com/file/d/1kaiDmrSbNvOliF6XHrtIC7oXBUeulSUt/preview";
 
 type ModelItem = {
   id: string;
@@ -17,11 +30,26 @@ type ModelItem = {
 /* ───────────────────────── Data ───────────────────────── */
 
 const headlineModels = [
-  { name: "Claude", src: "https://uxwing.com/wp-content/themes/uxwing/download/brands-and-social-media/claude-ai-icon.png" },
-  { name: "ChatGPT", src: "https://static.vecteezy.com/system/resources/previews/021/059/825/non_2x/chatgpt-logo-chat-gpt-icon-on-green-background-free-vector.jpg" },
-  { name: "Grok", src: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRnofBe_ykNgODhdbHQ2hXqiDuYXJXdWHoNgfXFxB_0Jw&s=10" },
-  { name: "Gemini", src: "https://cdn-new.godofprompt.dev/admin-media/tools/9237071d-c71e-41d1-ac52-2ffaf374c503.png" },
-  { name: "DeepSeek", src: "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Deepseek-logo-icon.svg/960px-Deepseek-logo-icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail" },
+  {
+    name: "Claude",
+    src: "https://uxwing.com/wp-content/themes/uxwing/download/brands-and-social-media/claude-ai-icon.png",
+  },
+  {
+    name: "ChatGPT",
+    src: "https://static.vecteezy.com/system/resources/previews/021/059/825/non_2x/chatgpt-logo-chat-gpt-icon-on-green-background-free-vector.jpg",
+  },
+  {
+    name: "Grok",
+    src: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRnofBe_ykNgODhdbHQ2hXqiDuYXJXdWHoNgfXFxB_0Jw&s=10",
+  },
+  {
+    name: "Gemini",
+    src: "https://cdn-new.godofprompt.dev/admin-media/tools/9237071d-c71e-41d1-ac52-2ffaf374c503.png",
+  },
+  {
+    name: "DeepSeek",
+    src: "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/Deepseek-logo-icon.svg/960px-Deepseek-logo-icon.svg.png?utm_source=commons.wikimedia.org&utm_campaign=index&utm_content=thumbnail",
+  },
 ];
 
 const MODELS: ModelItem[] = [
@@ -71,7 +99,6 @@ const PROVIDER_STYLES: Record<string, string> = {
   Mistral: "from-orange-400 to-red-600",
 };
 
-// Explicit cubic-bezier tuple type (framer-motion rejects a plain number[])
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 /* ───────────────────── Entrance variants ───────────────────── */
@@ -91,81 +118,158 @@ const item: Variants = {
   },
 };
 
-/* ───────────────────────── Lava background ───────────────────────── */
+/* ───────────────────────── Static Red Dark Background ───────────────────────── */
 
-const blobs = [
-  {
-    className: "-bottom-40 left-[2%] h-80 w-80 bg-red-900/70 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
-    x: [0, 120, -40, 0], y: [0, -70, 30, 0], scale: [1, 1.35, 0.9, 1], duration: 14,
-  },
-  {
-    className: "-bottom-48 left-[28%] h-96 w-96 bg-red-800/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
-    x: [0, -90, 70, 0], y: [0, -90, -20, 0], scale: [1, 0.85, 1.3, 1], duration: 18,
-  },
-  {
-    className: "-bottom-44 right-[18%] h-80 w-80 bg-[#7a0f1a]/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
-    x: [0, 80, -100, 0], y: [0, -60, 20, 0], scale: [1, 1.25, 0.95, 1], duration: 16,
-  },
-  {
-    className: "-bottom-36 -right-10 h-72 w-72 bg-red-950/80 blur-[100px] sm:h-96 sm:w-96",
-    x: [0, -70, 40, 0], y: [0, -50, 10, 0], scale: [1, 1.2, 0.9, 1], duration: 20,
-  },
-  {
-    // deep crimson core – the "hot" part of the lava, kept dark
-    className: "-bottom-28 left-[40%] h-44 w-44 bg-[#a3121f]/45 blur-[80px] sm:h-56 sm:w-56",
-    x: [0, 140, -120, 0], y: [0, -40, -10, 0], scale: [1, 1.5, 0.8, 1], duration: 11,
-  },
+const staticBlobs = [
+  "-bottom-40 left-[2%] h-80 w-80 bg-red-900/70 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+  "-bottom-48 left-[28%] h-96 w-96 bg-red-800/55 blur-[120px] sm:h-[30rem] sm:w-[30rem]",
+  "-bottom-44 right-[18%] h-80 w-80 bg-[#7a0f1a]/60 blur-[110px] sm:h-[26rem] sm:w-[26rem]",
+  "-bottom-36 -right-10 h-72 w-72 bg-red-950/80 blur-[100px] sm:h-96 sm:w-96",
+  "-bottom-28 left-[40%] h-44 w-44 bg-[#a3121f]/45 blur-[80px] sm:h-56 sm:w-56",
 ];
 
-function LavaBackground() {
-  const reduce = useReducedMotion();
-
+function StaticRedBackground() {
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-      <motion.div
-        className="absolute inset-0 bg-[radial-gradient(ellipse_90%_50%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]"
-        animate={reduce ? undefined : { opacity: [0.75, 1, 0.75] }}
-        transition={{ duration: 7, repeat: Infinity, ease: "easeInOut" }}
-      />
+      <div className="absolute inset-0 bg-[radial-gradient(ellipse_90%_50%_at_50%_112%,rgba(127,29,29,0.65)_0%,rgba(80,12,16,0.42)_35%,rgba(40,6,8,0.18)_62%,transparent_82%)]" />
 
-      {blobs.map((b, i) => (
-        <motion.div
+      {staticBlobs.map((cls, i) => (
+        <div
           key={i}
-          className={`absolute rounded-full mix-blend-screen will-change-transform ${b.className}`}
-          animate={
-            reduce
-              ? undefined
-              : {
-                  x: b.x,
-                  y: b.y,
-                  scale: b.scale,
-                  borderRadius: [
-                    "50% 50% 50% 50%",
-                    "62% 38% 55% 45%",
-                    "42% 58% 40% 60%",
-                    "50% 50% 50% 50%",
-                  ],
-                }
-          }
-          transition={{ duration: b.duration, repeat: Infinity, ease: "easeInOut", delay: i * -2.5 }}
+          className={`absolute rounded-full mix-blend-screen ${cls}`}
         />
       ))}
 
-      <motion.div
-        className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent"
-        animate={reduce ? undefined : { opacity: [0.6, 1, 0.6] }}
-        transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}
-      />
-
+      <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-red-900/55 via-red-950/20 to-transparent" />
       <div className="absolute inset-x-0 top-0 h-2/3 bg-gradient-to-b from-black via-black/80 to-transparent" />
     </div>
   );
 }
 
+/* ───────────────────────── Apple-Style 9:16 Demo Video Modal ───────────────────────── */
+
+function DemoVideoModal({
+  open,
+  onClose,
+  videoUrl,
+}: {
+  open: boolean;
+  onClose: () => void;
+  videoUrl: string;
+}) {
+  const [loaded, setLoaded] = useState(false);
+
+  // Convert Google Drive `/view` links automatically to `/preview` if needed
+  const embedUrl = useMemo(() => {
+    const driveMatch = videoUrl.match(/drive\.google\.com\/file\/d\/([^/]+)/);
+    if (driveMatch?.[1]) {
+      return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
+    }
+    return videoUrl;
+  }, [videoUrl]);
+
+  const isDirectVideo = /\.(mp4|webm|ogg)(\?.*)?$/i.test(embedUrl);
+
+  useEffect(() => {
+    if (!open) {
+      setLoaded(false);
+      return;
+    }
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open, onClose]);
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Richacle Product Demo"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.25, ease: EASE }}
+          onClick={onClose}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-2xl"
+        >
+          {/* Sized for 9:16 vertical video so it fits cleanly within viewport height */}
+          <motion.div
+            initial={{ opacity: 0, scale: 0.94, y: 16, filter: "blur(8px)" }}
+            animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
+            exit={{ opacity: 0, scale: 0.96, y: 10, filter: "blur(6px)" }}
+            transition={{ type: "spring", stiffness: 360, damping: 32, mass: 0.8 }}
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex w-full max-w-[min(360px,88vw)] flex-col overflow-hidden rounded-[30px] bg-[#141416]/90 p-2.5 shadow-[0_32px_100px_-16px_rgba(0,0,0,0.95),0_0_80px_-20px_rgba(153,27,27,0.4)] ring-1 ring-white/[0.12] backdrop-blur-3xl sm:max-w-[390px]"
+          >
+            {/* Minimal Apple-style Top Bar */}
+            <div className="flex items-center justify-between px-2.5 pb-2.5 pt-1">
+              <div className="flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-red-500/90" />
+                <span className="text-xs font-medium tracking-tight text-white/80">
+                  Richacle (step by step process, how to use)
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close demo video"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white/[0.08] text-white/70 transition-all hover:bg-white/[0.16] hover:text-white active:scale-95"
+              >
+                <X size={15} strokeWidth={2.2} />
+              </button>
+            </div>
+
+            {/* 9:16 Vertical Video Frame */}
+            <div className="relative aspect-[9/16] max-h-[78svh] w-full overflow-hidden rounded-[22px] bg-black ring-1 ring-white/[0.08]">
+              {!loaded && (
+                <div className="absolute inset-0 flex items-center justify-center">
+                  <LoaderCircle size={24} className="animate-spin text-white/50" />
+                </div>
+              )}
+
+              {isDirectVideo ? (
+                <video
+                  src={embedUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  onLoadedData={() => setLoaded(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <iframe
+                  src={embedUrl}
+                  title="Richacle Product Demo"
+                  allow="autoplay; fullscreen; picture-in-picture"
+                  allowFullScreen
+                  onLoad={() => setLoaded(true)}
+                  className="h-full w-full border-0"
+                />
+              )}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
 /* ───────────────────────── Model picker ───────────────────────── */
 
-// Currently unused (you removed the badges) — safe to delete along with
-// PROVIDER_STYLES and the Sparkles import, or keep it to bring badges back.
 function ProviderBadge({ model, size = "md" }: { model: ModelItem; size?: "sm" | "md" }) {
   const small = size === "sm";
   return (
@@ -210,7 +314,6 @@ function ModelPicker({
 
   const toggle = () => {
     if (open) return close();
-    // open upward if there's room, otherwise downward
     const rect = wrapRef.current?.getBoundingClientRect();
     setPlacement(rect && rect.top > 440 ? "top" : "bottom");
     setActive(Math.max(0, MODELS.findIndex((m) => m.id === value)));
@@ -223,7 +326,6 @@ function ModelPicker({
     close();
   };
 
-  // click outside + Escape
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -240,7 +342,6 @@ function ModelPicker({
     };
   }, [open]);
 
-  // keep keyboard-highlighted row in view
   useEffect(() => {
     if (!open) return;
     listRef.current
@@ -265,7 +366,6 @@ function ModelPicker({
 
   return (
     <div ref={wrapRef} className="relative z-20">
-      {/* trigger pill */}
       <button
         type="button"
         onClick={toggle}
@@ -279,7 +379,6 @@ function ModelPicker({
         </motion.span>
       </button>
 
-      {/* popover */}
       <AnimatePresence>
         {open && (
           <motion.div
@@ -292,7 +391,6 @@ function ModelPicker({
               fromTop ? "bottom-full mb-3" : "top-full mt-3"
             }`}
           >
-            {/* search */}
             <div className="bg-black p-2.5 pb-1.5">
               <div className="flex items-center gap-2 rounded-xl bg-black px-3 py-2 transition-colors focus-within:bg-white/[0.12]">
                 <Search size={16} className="shrink-0 text-white/45" />
@@ -330,7 +428,6 @@ function ModelPicker({
               </div>
             </div>
 
-            {/* list */}
             <div
               ref={listRef}
               role="listbox"
@@ -399,8 +496,8 @@ export default function Hero() {
   const [loading] = useState(false);
   const [index, setIndex] = useState(0);
   const [model, setModel] = useState("claude-haiku-5.5");
+  const [demoOpen, setDemoOpen] = useState(false);
 
-  // Swap headline model every 2.5s
   useEffect(() => {
     const id = setInterval(() => {
       setIndex((i) => (i + 1) % headlineModels.length);
@@ -412,7 +509,7 @@ export default function Hero() {
 
   return (
     <main className="relative isolate flex min-h-svh w-full flex-col overflow-hidden bg-black text-white">
-      <LavaBackground />
+      <StaticRedBackground />
 
       <motion.section
         variants={container}
@@ -423,7 +520,7 @@ export default function Hero() {
         {/* Headline */}
         <motion.h1
           variants={item}
-          className="mb-7 font-semibold text-3xl md:text-6xl"
+          className="mb-7 text-3xl font-semibold md:text-6xl"
         >
           <span className="block whitespace-nowrap">
             Your{" "}
@@ -470,9 +567,9 @@ export default function Hero() {
         >
           <motion.div
             className="flex flex-1 sm:flex-none"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.96 }}
-            transition={{ type: "spring", stiffness: 400, damping: 22 }}
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.97 }}
+            transition={{ type: "spring", stiffness: 400, damping: 24 }}
           >
             <Link
               href="/dashboard"
@@ -484,20 +581,22 @@ export default function Hero() {
 
           <motion.div
             className="flex flex-1 sm:flex-none"
-            whileHover={{ scale: 1.05 }}
-            whileTap={{ scale: 0.96 }}
-            transition={{ type: "spring", stiffness: 400, damping: 22 }}
+            whileHover={{ scale: 1.04 }}
+            whileTap={{ scale: 0.97 }}
+            transition={{ type: "spring", stiffness: 400, damping: 24 }}
           >
-            <Link
-              href="/dashboard"
-              className="inline-flex w-full items-center justify-center rounded-full bg-white/10 px-6 py-3 text-sm font-medium text-white backdrop-blur-md transition-colors hover:bg-white/20 sm:px-8 sm:text-base"
+            <button
+              type="button"
+              onClick={() => setDemoOpen(true)}
+              className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-white/[0.05] px-6 py-3 text-sm font-medium text-white backdrop-blur-xl transition-colors hover:bg-white/[0.10] sm:px-8 sm:text-base"
             >
-              Free credits
-            </Link>
+              <Play size={14} className="fill-white text-white" />
+              <span>Watch Demo</span>
+            </button>
           </motion.div>
         </motion.div>
 
-        {/* Prompt box — static (no focus movement), darker bg */}
+        {/* Prompt box */}
         <motion.div variants={item} className="w-full max-w-3xl text-left">
           <div className="rounded-3xl bg-black/80 p-5 shadow-[0_0_70px_-10px_rgba(153,27,27,0.40)] backdrop-blur-xl sm:p-7">
             <textarea
@@ -529,6 +628,13 @@ export default function Hero() {
           </div>
         </motion.div>
       </motion.section>
+
+      {/* Apple-Style 9:16 Video Modal */}
+      <DemoVideoModal
+        open={demoOpen}
+        onClose={() => setDemoOpen(false)}
+        videoUrl={DEMO_VIDEO_URL}
+      />
     </main>
   );
 }
