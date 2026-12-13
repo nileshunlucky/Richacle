@@ -63,6 +63,12 @@ const SIM_NOISE = 0.1;
 const SIM_WAVE = 0.08;
 const SIM_LIMIT = 0.92; // the NATURAL path never goes past 92% of the way to TP or SL
 
+// IDLE market (no trade open)
+const IDLE_TICKS_PER_CANDLE = 120; // one candle every ~42s instead of ~14s
+const IDLE_NOISE = 0.0004; // per-tick random move (0.025%). Lower = calmer
+const IDLE_DRIFT = 0.00004; // trend strength. Lower = less trending
+const IDLE_PULL = 0.001; // gentle pull back to where the idle market started
+
 // PUMP / DUMP buttons
 const NUDGE_MIN = 0.04; // each click moves the price 4% .. 9% of the TP–SL range
 const NUDGE_MAX = 0.09;
@@ -729,19 +735,21 @@ const AdvancedChart = memo(function AdvancedChart({
     }
     lastTradeRunningRef.current = tradeRunning;
 
-    if (!simRunningRef.current) {
-      simRunningRef.current = true;
-      if (justEndedTrade && sim.candles.length > 0) {
-        const hold = 4 + Math.floor(Math.random() * 3);
-        sim.startIdx = sim.candles.length - 1;
-        sim.ticks = SIM_TICKS_PER_CANDLE - hold;
-      } else {
-        sim.ticks = 0;
-        sim.startIdx = sim.candles.length;
-      }
-    }
+const perCandle = tradeRunning ? SIM_TICKS_PER_CANDLE : IDLE_TICKS_PER_CANDLE;
 
-    const step = Math.floor(sim.ticks / SIM_TICKS_PER_CANDLE);
+if (!simRunningRef.current) {
+  simRunningRef.current = true;
+  if (justEndedTrade && sim.candles.length > 0) {
+    const hold = 4 + Math.floor(Math.random() * 3);
+    sim.startIdx = sim.candles.length - 1;
+    sim.ticks = perCandle - hold;
+  } else {
+    sim.ticks = 0;
+    sim.startIdx = sim.candles.length;
+  }
+}
+
+const step = Math.floor(sim.ticks / perCandle);
     const idx = sim.startIdx + (tradeRunning ? Math.min(SIM_MAX_CANDLES - 1, step) : step);
     sim.ticks++;
 
@@ -1253,25 +1261,28 @@ function VibeTradingUIContent() {
     };
   }, [isExecuted]);
 
-  /* ── IDLE: after a trade closes the price keeps moving like a real market ── */
-  useEffect(() => {
-    if (isExecuted) return;
-    if (!hasSim) {
-      setSimPrice(null);
-      return;
-    }
-    let p = parseFloat(currentPriceRef.current || "");
-    if (!p) return;
-    const decimals = priceDecimals(p);
-    let drift = 0;
-    const id = setInterval(() => {
-      drift = drift * 0.95 + (Math.random() - 0.5) * 0.00012;
-      p = p * (1 + drift + (Math.random() - 0.5) * 0.0008);
-      setSimPrice(p);
-      setCurrentPrice(p.toFixed(decimals));
-    }, SIM_TICK_MS);
-    return () => clearInterval(id);
-  }, [isExecuted, hasSim]);
+ /* ── IDLE: after a trade closes the price keeps moving like a calm real market ── */
+useEffect(() => {
+  if (isExecuted) return;
+  if (!hasSim) {
+    setSimPrice(null);
+    return;
+  }
+  let p = parseFloat(currentPriceRef.current || "");
+  if (!p) return;
+  const anchor = p;
+  const decimals = priceDecimals(p);
+  let drift = 0;
+  const id = setInterval(() => {
+    drift = drift * 0.9 + (Math.random() - 0.5) * IDLE_DRIFT;
+    const noise = (Math.random() - 0.5) * IDLE_NOISE;
+    const pull = ((anchor - p) / anchor) * IDLE_PULL;
+    p = p * (1 + drift + noise + pull);
+    setSimPrice(p);
+    setCurrentPrice(p.toFixed(decimals));
+  }, SIM_TICK_MS);
+  return () => clearInterval(id);
+}, [isExecuted, hasSim]);
 
   /* ── PUMP / DUMP (logo = pump, Agent = dump) ── */
   const nudgePrice = (dir: 1 | -1) => {
@@ -1719,21 +1730,25 @@ function VibeTradingUIContent() {
         {/* LEFT: chart + Quick Trade */}
         <div className="flex-[7] flex flex-col-reverse md:flex-row min-w-0 min-h-0 relative">
           <QuickTradeDemo
-            symbol={activeSymbol}
-            timeframe={activeTimeframe}
-            price={currentPrice}
-            balance={balance}
-            isExecuted={isExecuted}
-            isTrading={isTrading}
-            isClosing={isClosing}
-            aiConfig={AI_CONFIG}
-            setup={pendingSetup}
-            onSignal={drawQuickSignal}
-            onLinesChange={handleLinesChange}
-            onClear={clearQuickSignal}
-            onTrade={handleAccept}
-            onClose={() => handleCloseOrder(activeSymbol)}
-          />
+  email={email}
+  symbol={activeSymbol}
+  timeframe={activeTimeframe}
+  price={currentPrice}
+  balance={balance}
+  isExecuted={isExecuted}
+  isTrading={isTrading}
+  isClosing={isClosing}
+  setup={pendingSetup}
+  onSignal={drawQuickSignal}
+  onLinesChange={handleLinesChange}
+  onClear={clearQuickSignal}
+  onTrade={handleAccept}
+  onClose={() => handleCloseOrder(activeSymbol)}
+  onOutOfCredits={() => {
+    toast("You've run out of credits. Please upgrade your plan.");
+    redirectToUpgrade();
+  }}
+/>
           <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
             <AdvancedChart
               symbol={activeSymbol}

@@ -28,23 +28,15 @@ export interface QuickSetup {
   seq: number;
 }
 
-export interface AiConfig {
-  side: Side;
-  tpPct: number; // 0.006 = 0.6%
-  slPct: number;
-  confidence: number;
-  reason: string;
-}
-
 interface Props {
+  email: string; // for the real AI call
   symbol: string;
   timeframe: string;
   price: string | null;
-  balance: number; // paper balance from the nav bar
+  balance: number; // fake paper balance from the nav bar
   isExecuted: boolean;
   isTrading: boolean;
   isClosing: boolean;
-  aiConfig: AiConfig;
   setup?: QuickSetup | null;
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
@@ -59,8 +51,10 @@ interface Props {
     entry: number;
   }) => Promise<number | boolean | void>;
   onClose: () => void;
+  onOutOfCredits: () => void; // AI returned 403
 }
 
+const API = "https://api.richacle.com";
 const MIN_NOTIONAL = 100;
 const MIN_TARGET = 101;
 const MAX_SHARE = 0.95;
@@ -98,9 +92,9 @@ const fmtPrice = (p: number) => {
 const fmtMoney = (v: number) =>
   v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const capOf = (avail: number) => Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100);
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export default function QuickTradeDemo({
+  email,
   symbol,
   timeframe,
   price,
@@ -108,13 +102,13 @@ export default function QuickTradeDemo({
   isExecuted,
   isTrading,
   isClosing,
-  aiConfig,
   setup,
   onSignal,
   onLinesChange,
   onClear,
   onTrade,
   onClose,
+  onOutOfCredits,
 }: Props) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
@@ -254,7 +248,7 @@ export default function QuickTradeDemo({
     }
   }, [balance, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- percent chips ---------- */
+  /* ---------- percent chips (use the FAKE balance) ---------- */
   useEffect(() => {
     if (!chip || locked || chip === "min") return;
     if (balance > 0) {
@@ -327,35 +321,47 @@ export default function QuickTradeDemo({
   }, [amt, lev]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- actions ---------- */
-  // fake AI signal: no network, uses the Edit-settings values
+  // REAL AI signal (same /api/scalp call as the real QuickTrade). Execution stays fake.
   const getSignal = async () => {
-    if (aiLoading || locked) return;
-    const base = live > 0 ? live : entry;
-    if (!(base > 0)) return void toast("Waiting for the live price");
-
+    if (!email || aiLoading || locked) return;
     setAiLoading(true);
-    await sleep(900);
+    try {
+      const fd = new FormData();
+      fd.append("email", email);
+      fd.append("symbol", symbol);
+      fd.append("timeframe", timeframe);
+      fd.append("price", price || "");
 
-    const next = aiConfig.side;
-    const up = next === "BUY";
-    const nextTp = Number(fmt(base * (up ? 1 + aiConfig.tpPct : 1 - aiConfig.tpPct)));
-    const nextSl = Number(fmt(base * (up ? 1 - aiConfig.slPct : 1 + aiConfig.slPct)));
+      const res = await fetch(`${API}/api/scalp`, { method: "POST", body: fd });
+      const json = await res.json().catch(() => ({}));
+      if (res.status === 403) return onOutOfCredits();
+      if (!res.ok) throw new Error(json.detail || "Couldn't get a signal. Try again.");
 
-    setSide(next);
-    setTp(fmt(nextTp));
-    setSl(fmt(nextSl));
-    setMode("custom");
-    setEntry(base);
-    setDrawn(true);
-    setWhy(false);
-    setNote({
-      side: next,
-      reason: aiConfig.reason,
-      basis: "RSI, EMA-50 and order-book depth",
-      confidence: aiConfig.confidence,
-    });
-    onSignal({ entry: base, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
-    setAiLoading(false);
+      const d = json.trade_data;
+      const next: Side = d.side === "SELL" ? "SELL" : "BUY";
+      const liveEntry = live > 0 ? live : Number(d.entry_price) || 0;
+
+      // keep the AI's TP/SL distance, anchored to the current (simulated) price
+      const rawEntry = Number(d.entry_price) || liveEntry;
+      const tpOffset = rawEntry > 0 ? Number(d.tp) - rawEntry : 0;
+      const slOffset = rawEntry > 0 ? Number(d.sl) - rawEntry : 0;
+      const nextTp = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + tpOffset)) : Number(d.tp);
+      const nextSl = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + slOffset)) : Number(d.sl);
+
+      setSide(next);
+      setTp(fmt(nextTp));
+      setSl(fmt(nextSl));
+      setMode("custom");
+      setEntry(liveEntry);
+      setDrawn(true);
+      setWhy(false);
+      setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
+      onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Couldn't get a signal. Try again.");
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const switchSide = (next: Side) => {
@@ -462,7 +468,7 @@ export default function QuickTradeDemo({
         <button
           type="button"
           onClick={getSignal}
-          disabled={aiLoading || locked}
+          disabled={aiLoading || locked || !email}
           aria-label="Get AI trade signal"
           className="w-10 h-7 shrink-0 rounded-lg bg-white text-black text-xs font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition disabled:bg-zinc-400 -mx-5 self-center z-10"
         >
