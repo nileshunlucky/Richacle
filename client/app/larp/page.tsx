@@ -96,6 +96,7 @@ const buildSimPath = (): Waypoint[] => {
   ];
 };
 
+
 // smooth (cosine) interpolation between waypoints
 const pathAt = (wp: Waypoint[], t: number) => {
   if (t <= wp[0][0]) return wp[0][1];
@@ -1069,7 +1070,7 @@ const DEMO_SOURCES: ChatSource[] = [
 const DEFAULT_CONFIG = {
   side: "BUY",
   research:
-    "Bitcoin is holding above its 15m EMA-50 with rising buy volume and a bullish RSI divergence. Funding is neutral and order-book depth shows strong bids just below price. Short-term momentum favors a quick push higher, so I'm setting up a scalp long with a tight stop under the latest swing low.",
+    "Short-term momentum favors a quick push higher, so I'm setting up a scalp short with a tight stop under the latest swing low.",
   tpPct: "0.6",
   slPct: "0.3",
   Confidence: "78",
@@ -1165,6 +1166,7 @@ function VibeTradingUIContent() {
   const linesRef = useRef<TradeLines | null>(null);
   const [hasSim, setHasSim] = useState(false); // true after the first simulated trade (price keeps moving after close)
   const forcingRef = useRef(false); // logo click: forcing the price to TP
+  const nudgeRef = useRef(0); // pump/dump offset in price units, fades slowly back to the path
   const forceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // Edit-settings panel
@@ -1299,40 +1301,44 @@ function VibeTradingUIContent() {
        - pumps, dips close to SL, then climbs close to TP
      progress: 0 = entry, +1 = TP, -1 = SL, clamped at ±SIM_LIMIT */
   useEffect(() => {
-    if (!gameMode || !isExecuted || !linesRef.current) {
-      setSimPrice(null);
-      return;
-    }
-    const { entry, tp, sl } = linesRef.current;
-    const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
-    setHasSim(true);
-    forcingRef.current = false;
+  if (!gameMode || !isExecuted || !linesRef.current) {
+    setSimPrice(null);
+    return;
+  }
+  const { entry, tp, sl } = linesRef.current;
+  const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
+  setHasSim(true);
+  forcingRef.current = false;
+  nudgeRef.current = 0; // NEW: fresh trade, no leftover pump/dump
 
-    const path = buildSimPath();
-    const settleAt = path[path.length - 1][0];
+  const path = buildSimPath();
+  const settleAt = path[path.length - 1][0];
 
-    let t = 0;
-    let walk = 0;
-    const id = setInterval(() => {
-      if (forcingRef.current) return; // logo click took over the price
-      t++;
-      const calm = t > settleAt ? 0.25 : 1;
-      walk = walk * 0.92 + (Math.random() - 0.5) * SIM_NOISE * calm;
-      const wave = Math.sin(t / 14) * SIM_WAVE * Math.min(1, t / 30) * calm;
-      const prog = Math.max(-SIM_LIMIT, Math.min(SIM_LIMIT, pathAt(path, t) + wave + walk));
+  let t = 0;
+  let walk = 0;
+  const id = setInterval(() => {
+    if (forcingRef.current) return;
+    t++;
+    const calm = t > settleAt ? 0.25 : 1;
+    walk = walk * 0.92 + (Math.random() - 0.5) * SIM_NOISE * calm;
+    const wave = Math.sin(t / 14) * SIM_WAVE * Math.min(1, t / 30) * calm;
+    const prog = Math.max(-SIM_LIMIT, Math.min(SIM_LIMIT, pathAt(path, t) + wave + walk));
 
-      // prog > 0 moves toward TP, prog < 0 moves toward SL (works for BUY and SELL)
-      const p = prog >= 0 ? entry + (tp - entry) * prog : entry + (entry - sl) * prog;
+    let p = prog >= 0 ? entry + (tp - entry) * prog : entry + (entry - sl) * prog;
 
-      setSimPrice(p);
-      setCurrentPrice(p.toFixed(decimals));
-    }, SIM_TICK_MS);
+    // NEW: apply pump/dump, fade it slowly, and never touch TP or SL
+    nudgeRef.current *= 0.99;
+p = p + nudgeRef.current; // no clamp: pump/dump can reach TP / SL
 
-    return () => {
-      clearInterval(id);
-      setSimPrice(null);
-    };
-  }, [gameMode, isExecuted]);
+    setSimPrice(p);
+    setCurrentPrice(p.toFixed(decimals));
+  }, SIM_TICK_MS);
+
+  return () => {
+    clearInterval(id);
+    setSimPrice(null);
+  };
+}, [gameMode, isExecuted]);
 
   /* ── IDLE: after a trade closes the price keeps moving like a real market ── */
   useEffect(() => {
@@ -1362,38 +1368,23 @@ function VibeTradingUIContent() {
     []
   );
 
-  const handleHitTp = () => {
-    const lines = linesRef.current;
-    if (!lines || forcingRef.current || isClosing) return;
-    forcingRef.current = true;
+ const nudgePrice = (dir: 1 | -1) => {
+  const lines = linesRef.current;
+  if (!lines || !isExecuted || isClosing) return;
+  const { entry, tp, sl } = lines;
+  const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
 
-    const { entry, tp } = lines;
-    const start = parseFloat(currentPriceRef.current || "") || entry;
-    const decimals = entry >= 100 ? 2 : entry >= 1 ? 4 : 6;
-    const steps = 14;
-    let i = 0;
+  const size = Math.abs(tp - entry) * rand(0.05, 0.12) * dir; // random step per click
+  const current = parseFloat(currentPriceRef.current || "") || entry;
+  const p = current + size; // no clamp
 
-    const id = setInterval(() => {
-      if (!linesRef.current) {
-        clearInterval(id); // position was closed meanwhile
-        return;
-      }
-      i++;
-      let p: number;
-      if (i >= steps) {
-        p = tp + (tp - entry) * 0.02; // tiny overshoot so TP is guaranteed to trigger
-        clearInterval(id);
-      } else {
-        const u = i / steps;
-        const ease = 1 - Math.pow(1 - u, 2);
-        const noise = (Math.random() - 0.5) * Math.abs(tp - entry) * 0.06 * (1 - u);
-        p = start + (tp - start) * ease * 0.97 + noise;
-      }
-      setSimPrice(p);
-      setCurrentPrice(p.toFixed(decimals));
-    }, 180);
-    forceTimerRef.current = id;
-  };
+  nudgeRef.current += size;
+  setSimPrice(p);
+  setCurrentPrice(p.toFixed(decimals));
+};
+
+const handlePump = () => nudgePrice(1);
+const handleDump = () => nudgePrice(-1);
 
   /* ── PAPER TRADE: OPEN ── */
   const handleAccept = async (tradeParams: TradeParams) => {
@@ -1623,7 +1614,7 @@ function VibeTradingUIContent() {
   return (
     <div className="flex flex-col overflow-hidden h-[100dvh]">
         <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-          <h1 onClick={() => (isExecuted ? handleHitTp() : openEdit())} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
+          <h1 onClick={() => (isExecuted ? handlePump() : openEdit())} className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="md:h-10 h-8" src="/logo.png" alt="logo" />
           </h1>
@@ -1768,7 +1759,7 @@ function VibeTradingUIContent() {
               </AnimatePresence>
             </div>
 
-            <h1 className="">Agent</h1>
+            <h1  onClick={() => isExecuted && handleDump()}  className="cursor-pointer select-none">Agent</h1>
           </div>
         </nav>
 
