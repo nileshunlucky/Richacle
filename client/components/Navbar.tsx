@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Info, Copy, Loader2, X } from "lucide-react";
+import { Info, Copy, Loader2, Play, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -12,11 +12,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
 
 const SERVER_IP = "15.252.188.100";
 const API_BASE = "https://api.richacle.com";
 
-// 👇 put YOUR Binance referral link here
 const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
 const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
 
@@ -29,6 +29,8 @@ const BinanceIcon = ({ className }: { className?: string }) => (
 const fieldClass =
   "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
 const labelClass = "px-1 text-[11px] uppercase tracking-wider text-white/40";
+const navBtnClass =
+  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white";
 
 interface NavbarProps {
   isVerified?: boolean;
@@ -38,8 +40,6 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
   const pathname = usePathname();
 
   const [email, setEmail] = useState("");
-  const [avatar, setAvatar] = useState("");
-  const [username, setUsername] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
   const [totalPnl, setTotalPnl] = useState(0);
@@ -47,6 +47,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
   const [loading, setLoading] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [showMobileTip, setShowMobileTip] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
 
   // Get user session
   useEffect(() => {
@@ -59,7 +60,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
     getUser();
   }, []);
 
-  // Fetch user data (Binance keys, avatar, username)
+  // Fetch user data (Binance keys)
   useEffect(() => {
     if (!email) return;
 
@@ -67,11 +68,8 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
       try {
         const res = await fetch(`${API_BASE}/user/${email}`);
         const data = await res.json();
-
         setApiKey(data?.binance?.apiKey ?? "");
         setApiSecret(data?.binance?.apiSecret ?? "");
-        setAvatar(data?.avatar);
-        setUsername(data?.username);
       } catch (error) {
         console.error("Failed to fetch user:", error);
       }
@@ -120,11 +118,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
       try {
         const form = new FormData();
         form.append("email", email);
-
-        await fetch(`${API_BASE}/add-user`, {
-          method: "POST",
-          body: form,
-        });
+        await fetch(`${API_BASE}/add-user`, { method: "POST", body: form });
       } catch (err) {
         console.error("Failed to add user:", err);
       }
@@ -154,6 +148,11 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
       return;
     }
     setIsModalOpen((v) => !v);
+  };
+
+  const openDemo = () => {
+    setIsModalOpen(false);
+    setDemoOpen(true);
   };
 
   const handleConnectBinance = async () => {
@@ -203,10 +202,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
   };
 
   const toggleMobileTip = () => {
-    // Only on small screens
-    if (window.innerWidth < 768) {
-      setShowMobileTip((prev) => !prev);
-    }
+    if (window.innerWidth < 768) setShowMobileTip((prev) => !prev);
   };
 
   // Show only on /dashboard
@@ -214,64 +210,73 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
 
   return (
     <nav className="w-full bg-black">
-
       {/* Top bar */}
-      <div className="flex justify-between md:px-12 px-3 py-3 h-12 items-center bg-transparent">
+      <div className="flex h-12 items-center justify-between bg-transparent px-3 py-3 md:px-12">
         {/* Logo */}
-        
-        <span className="font-bold md:text-3xl text-2xl flex items-center ">
-         <img className="md:h-10 h-8" src="/logo.png" alt="logo"/>
-       </span>
+        <img className="h-8 md:h-10" src="/logo.png" alt="Richacle" />
 
-        {/* Balance + connect button */}
+        {/* Right side */}
         <div className="relative">
-          <div className="flex gap-2 items-center">
+          <div className="flex items-center gap-1 sm:gap-2">
+            {/* Demo (visible for everyone) */}
+            <motion.button
+              type="button"
+              onClick={openDemo}
+              aria-label="Watch demo"
+              whileTap={{ scale: 0.95 }}
+              className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
+            >
+              <Play size={13} className="fill-white text-white" />
+              <span className="hidden md:inline">Demo</span>
+            </motion.button>
+
             {isVerified ? (
               <>
-                <h1 className="p-1 px-3">
+                <span className="px-2 text-sm font-medium tabular-nums sm:px-3 sm:text-base">
                   ${" "}
                   {new Intl.NumberFormat("en-US", {
                     minimumFractionDigits: 2,
                     maximumFractionDigits: 2,
                   }).format(totalPnl)}
-                </h1>
+                </span>
 
                 <button
+                  type="button"
                   onClick={handleOpenBinance}
-                  className="flex cursor-pointer items-center gap-1 p-1 px-2"
+                  aria-label="Connect Binance"
+                  aria-expanded={isModalOpen}
+                  className={`${navBtnClass} px-2 py-1.5 md:px-3.5`}
                 >
-                  <p className="md:flex hidden">Binance</p>
-                  <p className="flex md:hidden">
-                    <BinanceIcon className="h-5 w-5 text-white" />
-                  </p>
+                  <span className="hidden md:inline">Binance</span>
+                  <BinanceIcon className="h-5 w-5 text-white md:hidden" />
                 </button>
               </>
             ) : (
-              <div className="relative inline-flex">
-  <button
-    onClick={promptUpgrade}
-    className="flex items-center cursor-pointer justify-center px-4 py-1.5 text-sm text-white transition-colors font-semibold"
-  >
-    Upgrade
-  </button>
-
-  <span className="absolute -top-0 -right-0 flex items-center justify-center">
-    <span className="absolute w-5 h-5 bg-red-500 rounded-full"></span>
-    <span className="relative text-xs">🎁</span>
-  </span>
-</div>
+              <button
+                type="button"
+                onClick={promptUpgrade}
+                className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
+              >
+                Upgrade
+                <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[11px]">
+                  🎁
+                </span>
+              </button>
             )}
 
-            <Link href="/dashboard?agent=true" className="md:hidden flex">
+            <Link
+              href="/dashboard?agent=true"
+              className={`${navBtnClass} px-2 py-1.5 md:hidden`}
+            >
               Agent
             </Link>
           </div>
 
-          {/* Small connect popover (no full-page overlay) */}
+          {/* Connect popover */}
           <AnimatePresence>
             {isModalOpen && (
               <>
-                {/* invisible layer: click outside to close */}
+                {/* click-outside layer */}
                 <div className="fixed inset-0 z-40" onClick={() => setIsModalOpen(false)} />
 
                 <motion.div
@@ -279,7 +284,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                   animate={{ opacity: 1, y: 0, scale: 1 }}
                   exit={{ opacity: 0, y: -6, scale: 0.98 }}
                   transition={{ duration: 0.15 }}
-                  className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl"
+                  className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl ring-1 ring-white/[0.06]"
                 >
                   {/* Header */}
                   <div className="flex items-center justify-between">
@@ -364,35 +369,50 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                     {loading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
                   </button>
 
-                  {/* Referral */}
-                  <p className="border-t border-white/5 pt-3 text-center text-xs text-white/40">
-                    No Binance account?{" "}
-                    <a
-                      href={BINANCE_REF_LINK}
-                      target="_blank"
-                      rel="noopener noreferrer sponsored"
-                      className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
-                    >
-                      Create one free
-                    </a>
-                  </p>
-                  <p className=" text-center text-xs text-white/70">
-                    Need any help or issue?{" "}
-                    <a
-                      href={GMAIL_LINK}
-                      target="_blank"
-                      rel="noopener noreferrer sponsored"
-                      className="text-white underline decoration-white/50 underline-offset-2 hover:decoration-white"
-                    >
-                      Help & Support
-                    </a>
-                  </p>
+                  {/* Footer links */}
+                  <div className="space-y-2 border-t border-white/5 pt-3 text-center text-xs text-white/50">
+                    <p>
+                      No Binance account?{" "}
+                      <a
+                        href={BINANCE_REF_LINK}
+                        target="_blank"
+                        rel="noopener noreferrer sponsored"
+                        className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+                      >
+                        Create one free
+                      </a>
+                    </p>
+                    <p>
+                      Need help?{" "}
+                      <a
+                        href={GMAIL_LINK}
+                        className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+                      >
+                        Support
+                      </a>{" "}
+                      ·{" "}
+                      <button
+                        type="button"
+                        onClick={openDemo}
+                        className="cursor-pointer text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+                      >
+                        Watch step-by-step demo
+                      </button>
+                    </p>
+                  </div>
                 </motion.div>
               </>
             )}
           </AnimatePresence>
         </div>
       </div>
+
+      {/* Shared demo video modal */}
+      <DemoVideoModal
+        open={demoOpen}
+        onClose={() => setDemoOpen(false)}
+        videoUrl={DEMO_VIDEO_URL}
+      />
     </nav>
   );
 }

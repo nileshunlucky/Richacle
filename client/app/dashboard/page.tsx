@@ -1481,7 +1481,7 @@ function VibeTradingUIContent() {
 
   return (
     <>
-      <Navbar isVerified={isVerified} />
+      <Navbar isVerified={isVerified} />  
       <div className="flex h-[94vh] bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans">
         {/* LEFT: chart + QuickTrade. Mobile = stacked, laptop = side by side */}
         <div className="flex-[7] flex flex-col-reverse md:flex-row min-w-0 min-h-0 relative">

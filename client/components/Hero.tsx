@@ -8,17 +8,13 @@ import {
   LoaderCircle,
   Play,
   Search,
-  Sparkles,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import { AnimatePresence, motion, type Variants } from "framer-motion";
+import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
 
-/* ───────────────────────── Config & Types ───────────────────────── */
-
-// Google Drive requires the `/preview` embed endpoint (must be shared as "Anyone with the link")
-const DEMO_VIDEO_URL =
-  "https://drive.google.com/file/d/1kaiDmrSbNvOliF6XHrtIC7oXBUeulSUt/preview";
+/* ───────────────────────── Types ───────────────────────── */
 
 type ModelItem = {
   id: string;
@@ -86,19 +82,6 @@ const MODELS: ModelItem[] = [
   { id: "mistral-large-4-0", name: "Mistral Large 4", provider: "Mistral" },
 ];
 
-const PROVIDER_STYLES: Record<string, string> = {
-  Richacle: "from-red-500 to-red-800",
-  Anthropic: "from-amber-400 to-orange-600",
-  OpenAI: "from-emerald-400 to-emerald-700",
-  Google: "from-sky-400 to-blue-600",
-  xAI: "from-zinc-400 to-zinc-700",
-  DeepSeek: "from-indigo-400 to-indigo-700",
-  Alibaba: "from-violet-400 to-purple-700",
-  Moonshot: "from-cyan-400 to-teal-600",
-  "Z.ai": "from-slate-400 to-slate-700",
-  Mistral: "from-orange-400 to-red-600",
-};
-
 const EASE: [number, number, number, number] = [0.22, 1, 0.36, 1];
 
 /* ───────────────────── Entrance variants ───────────────────── */
@@ -146,142 +129,7 @@ function StaticRedBackground() {
   );
 }
 
-/* ───────────────────────── Apple-Style 9:16 Demo Video Modal ───────────────────────── */
-
-function DemoVideoModal({
-  open,
-  onClose,
-  videoUrl,
-}: {
-  open: boolean;
-  onClose: () => void;
-  videoUrl: string;
-}) {
-  const [loaded, setLoaded] = useState(false);
-
-  // Convert Google Drive `/view` links automatically to `/preview` if needed
-  const embedUrl = useMemo(() => {
-    const driveMatch = videoUrl.match(/drive\.google\.com\/file\/d\/([^/]+)/);
-    if (driveMatch?.[1]) {
-      return `https://drive.google.com/file/d/${driveMatch[1]}/preview`;
-    }
-    return videoUrl;
-  }, [videoUrl]);
-
-  const isDirectVideo = /\.(mp4|webm|ogg)(\?.*)?$/i.test(embedUrl);
-
-  useEffect(() => {
-    if (!open) {
-      setLoaded(false);
-      return;
-    }
-
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open, onClose]);
-
-  return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Richacle Product Demo"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.25, ease: EASE }}
-          onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black p-4 backdrop-blur-2xl"
-        >
-          {/* Sized for 9:16 vertical video so it fits cleanly within viewport height */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 16, filter: "blur(8px)" }}
-            animate={{ opacity: 1, scale: 1, y: 0, filter: "blur(0px)" }}
-            exit={{ opacity: 0, scale: 0.96, y: 10, filter: "blur(6px)" }}
-            transition={{ type: "spring", stiffness: 360, damping: 32, mass: 0.8 }}
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex w-full max-w-[min(360px,88vw)] flex-col overflow-hidden rounded-[30px] bg-[#141416]/90 p-2.5 "
-          >
-            {/* Minimal Apple-style Top Bar */}
-            <div className="flex items-center justify-between px-2.5 pb-2.5 pt-1">
-              <div className="flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-red-500/90" />
-                <span className="text-xs font-medium tracking-tight text-white/80">
-                  Richacle (step by step process, how to use)
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close demo video"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-white/[0.08] text-white/70 transition-all hover:bg-white/[0.16] hover:text-white active:scale-95"
-              >
-                <X size={15} strokeWidth={2.2} />
-              </button>
-            </div>
-
-            {/* 9:16 Vertical Video Frame */}
-            <div className="relative aspect-[9/16] max-h-[78svh] w-full overflow-hidden rounded-[22px] bg-black ">
-              {!loaded && (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <LoaderCircle size={24} className="animate-spin text-white/50" />
-                </div>
-              )}
-
-              {isDirectVideo ? (
-                <video
-                  src={embedUrl}
-                  controls
-                  autoPlay
-                  playsInline
-                  preload="metadata"
-                  onLoadedData={() => setLoaded(true)}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <iframe
-                  src={embedUrl}
-                  title="Richacle Product Demo"
-                  allow="autoplay; fullscreen; picture-in-picture"
-                  allowFullScreen
-                  onLoad={() => setLoaded(true)}
-                  className="h-full w-full border-0"
-                />
-              )}
-            </div>
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
-  );
-}
-
 /* ───────────────────────── Model picker ───────────────────────── */
-
-function ProviderBadge({ model, size = "md" }: { model: ModelItem; size?: "sm" | "md" }) {
-  const small = size === "sm";
-  return (
-    <span
-      className={`flex shrink-0 items-center justify-center bg-gradient-to-br font-semibold text-white ${
-        small ? "h-[18px] w-[18px] rounded-[6px] text-[10px]" : "h-8 w-8 rounded-[10px] text-sm"
-      } ${PROVIDER_STYLES[model.provider] ?? "from-zinc-500 to-zinc-700"}`}
-    >
-      {model.id === "auto" ? <Sparkles size={small ? 11 : 16} /> : model.provider[0]}
-    </span>
-  );
-}
 
 function ModelPicker({
   value,
@@ -629,7 +477,7 @@ export default function Hero() {
         </motion.div>
       </motion.section>
 
-      {/* Apple-Style 9:16 Video Modal */}
+      {/* Shared 9:16 demo video modal */}
       <DemoVideoModal
         open={demoOpen}
         onClose={() => setDemoOpen(false)}
