@@ -202,7 +202,7 @@ function DemoVideoModal({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.25, ease: EASE }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-2xl"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black p-4 backdrop-blur-2xl"
         >
           {/* Sized for 9:16 vertical video so it fits cleanly within viewport height */}
           <motion.div
@@ -211,7 +211,7 @@ function DemoVideoModal({
             exit={{ opacity: 0, scale: 0.96, y: 10, filter: "blur(6px)" }}
             transition={{ type: "spring", stiffness: 360, damping: 32, mass: 0.8 }}
             onClick={(e) => e.stopPropagation()}
-            className="relative flex w-full max-w-[min(360px,88vw)] flex-col overflow-hidden rounded-[30px] bg-[#141416]/90 p-2.5 shadow-[0_32px_100px_-16px_rgba(0,0,0,0.95),0_0_80px_-20px_rgba(153,27,27,0.4)] ring-1 ring-white/[0.12] backdrop-blur-3xl sm:max-w-[390px]"
+            className="relative flex w-full max-w-[min(360px,88vw)] flex-col overflow-hidden rounded-[30px] bg-[#141416]/90 p-2.5 "
           >
             {/* Minimal Apple-style Top Bar */}
             <div className="flex items-center justify-between px-2.5 pb-2.5 pt-1">
@@ -233,7 +233,7 @@ function DemoVideoModal({
             </div>
 
             {/* 9:16 Vertical Video Frame */}
-            <div className="relative aspect-[9/16] max-h-[78svh] w-full overflow-hidden rounded-[22px] bg-black ring-1 ring-white/[0.08]">
+            <div className="relative aspect-[9/16] max-h-[78svh] w-full overflow-hidden rounded-[22px] bg-black ">
               {!loaded && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   <LoaderCircle size={24} className="animate-spin text-white/50" />
