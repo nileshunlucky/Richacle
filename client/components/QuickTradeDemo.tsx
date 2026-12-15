@@ -28,6 +28,12 @@ export interface QuickSetup {
   seq: number;
 }
 
+export interface ExternalTpSl {
+  tp?: string;
+  sl?: string;
+  seq: number;
+}
+
 interface Props {
   email: string; // for the real AI call
   symbol: string;
@@ -38,6 +44,7 @@ interface Props {
   isTrading: boolean;
   isClosing: boolean;
   setup?: QuickSetup | null;
+  externalTpSl?: ExternalTpSl | null; // TP/SL dragged on the chart
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
   onClear: () => void;
@@ -103,6 +110,7 @@ export default function QuickTradeDemo({
   isTrading,
   isClosing,
   setup,
+  externalTpSl,
   onSignal,
   onLinesChange,
   onClear,
@@ -139,6 +147,7 @@ export default function QuickTradeDemo({
 
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
+  const lastExtSeqRef = useRef(0);
 
   const live = parseFloat(price || "") || 0;
   const locked = isExecuted || isTrading || isClosing;
@@ -308,6 +317,28 @@ export default function QuickTradeDemo({
     setWhy(false);
     onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: nextLev });
   }, [setup?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---------- TP / SL dragged on the chart → update the inputs ----------
+     The page already updated the chart lines, so we only sync the input fields here.
+     No onLinesChange call, which avoids a feedback loop. */
+  useEffect(() => {
+    if (!externalTpSl) {
+      lastExtSeqRef.current = 0; // page cleared it → next drag session starts at seq 1 again
+      return;
+    }
+    if (externalTpSl.seq === lastExtSeqRef.current) return;
+    lastExtSeqRef.current = externalTpSl.seq;
+
+    if (externalTpSl.tp !== undefined) {
+      const n = parseFloat(externalTpSl.tp);
+      if (Number.isFinite(n) && n > 0) setTp(fmt(n));
+    }
+    if (externalTpSl.sl !== undefined) {
+      const n = parseFloat(externalTpSl.sl);
+      if (Number.isFinite(n) && n > 0) setSl(fmt(n));
+    }
+    setMode("custom"); // stop the auto 1:3 logic from overwriting the dragged values
+  }, [externalTpSl]);
 
   const wasExecuted = useRef(false);
   useEffect(() => {
