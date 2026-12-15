@@ -3,7 +3,8 @@
 import React, { useState, useEffect, useRef, memo, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import QuickTradeDemo, { type QuickLines, type QuickSetup } from "@/components/QuickTradeDemo";
-import { ArrowUp, Info, Plus, LoaderCircle, X, ChevronDown, Search, Check, Copy, Loader2 } from "lucide-react";
+import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
+import { ArrowUp, Info, Plus, LoaderCircle, X, ChevronDown, Search, Check, Copy, Loader2, Play } from "lucide-react";
 import { toast } from "sonner";
 import * as LightweightCharts from "lightweight-charts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -33,16 +34,31 @@ const randomKey = (n = 64) => {
 };
 
 const SERVER_IP = "15.252.188.100";
+const API_BASE = "https://api.richacle.com";
 const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
 const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
 
-const bnField =
+const fieldClass =
   "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
-const bnLabel = "px-1 text-[11px] uppercase tracking-wider text-white/40";
+const labelClass = "px-1 text-[11px] uppercase tracking-wider text-white/40";
+const navBtnClass =
+  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white select-none";
 
 const BinanceIcon = ({ className }: { className?: string }) => (
   <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
     <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
+  </svg>
+);
+
+const DragGripIcon = () => (
+  <svg width="10" height="12" viewBox="0 0 10 12" fill="none" className="opacity-70 shrink-0">
+    <path
+      d="M5 1L2.5 3.5M5 1L7.5 3.5M5 11L2.5 8.5M5 11L7.5 8.5"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 );
 
@@ -62,28 +78,18 @@ const SIM_TICKS_PER_CANDLE = 20;
 const SIM_MAX_CANDLES = 9;
 const SIM_NOISE = 0.1;
 const SIM_WAVE = 0.08;
-const SIM_LIMIT = 0.92; // the NATURAL path never goes past 92% of the way to TP or SL
+const SIM_LIMIT = 0.92; // natural path never goes past 92% of the way to TP or SL
 
 // IDLE market (no trade open)
-const IDLE_TICKS_PER_CANDLE = 120; // one candle every ~42s instead of ~14s
-const IDLE_NOISE = 0.0004; // per-tick random move (0.025%). Lower = calmer
-const IDLE_DRIFT = 0.00004; // trend strength. Lower = less trending
-const IDLE_PULL = 0.001; // gentle pull back to where the idle market started
+const IDLE_TICKS_PER_CANDLE = 120;
+const IDLE_NOISE = 0.0004;
+const IDLE_DRIFT = 0.00004;
+const IDLE_PULL = 0.001;
 
-// PUMP / DUMP buttons
+// PUMP / DUMP
 const NUDGE_MIN = 0.04; // each click moves the price 4% .. 9% of the TP–SL range
 const NUDGE_MAX = 0.09;
 const NUDGE_DECAY = 0.985; // per tick. 1 = permanent, lower = fades faster
-
-// AI button config for QuickTradeDemo (same fields the old edit panel used)
-const AI_CONFIG = {
-  side: "BUY" as "BUY" | "SELL",
-  tpPct: 0.006, // 0.6%
-  slPct: 0.003, // 0.3%
-  confidence: 78,
-  reason:
-    "Short-term momentum favors a quick push higher, so I'm setting up a scalp with a tight stop under the latest swing low.",
-};
 
 type Waypoint = [number, number];
 
@@ -143,6 +149,12 @@ interface TradeLines {
   startTime?: number;
 }
 
+interface ExternalTpSl {
+  tp?: string;
+  sl?: string;
+  seq: number;
+}
+
 interface AdvancedChartProps {
   tradeLines: TradeLines | null;
   onPriceUpdate: (price: string) => void;
@@ -152,6 +164,8 @@ interface AdvancedChartProps {
   onIntervalChange?: (interval: string) => void;
   onClose?: () => void;
   canClose?: boolean;
+  canAdjustTpSl?: boolean;
+  onTpSlChange?: (patch: { tp?: number; sl?: number }) => void;
   simPrice?: number | null;
 }
 
@@ -391,6 +405,8 @@ const AdvancedChart = memo(function AdvancedChart({
   onIntervalChange,
   onClose,
   canClose,
+  canAdjustTpSl = false,
+  onTpSlChange,
   simPrice,
 }: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
@@ -415,7 +431,12 @@ const AdvancedChart = memo(function AdvancedChart({
   const lastTradeRunningRef = useRef(false);
 
   const container = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const draggingRef = useRef<"tp" | "sl" | null>(null);
+  const dragOffsetYRef = useRef(0);
+
+  const [draggingTarget, setDraggingTarget] = useState<"tp" | "sl" | null>(null);
   const [badgeY, setBadgeY] = useState<{ entry: number | null; tp: number | null; sl: number | null }>({
     entry: null,
     tp: null,
@@ -431,6 +452,13 @@ const AdvancedChart = memo(function AdvancedChart({
   useEffect(() => {
     onIntervalChange?.(interval);
   }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!canAdjustTpSl && draggingRef.current) {
+      draggingRef.current = null;
+      setDraggingTarget(null);
+    }
+  }, [canAdjustTpSl]);
 
   const clearVisuals = () => {
     activeLinesRef.current.forEach((line) => seriesRef.current?.removePriceLine(line));
@@ -538,6 +566,7 @@ const AdvancedChart = memo(function AdvancedChart({
     activeLinesRef.current = [eLine, tLine, sLine];
   };
 
+  // create the chart once
   useEffect(() => {
     if (!container.current) return;
 
@@ -580,6 +609,7 @@ const AdvancedChart = memo(function AdvancedChart({
     };
   }, []);
 
+  // badge Y positions
   useEffect(() => {
     if (!tradeLines || !seriesRef.current) {
       setBadgeY({ entry: null, tp: null, sl: null });
@@ -736,21 +766,21 @@ const AdvancedChart = memo(function AdvancedChart({
     }
     lastTradeRunningRef.current = tradeRunning;
 
-const perCandle = tradeRunning ? SIM_TICKS_PER_CANDLE : IDLE_TICKS_PER_CANDLE;
+    const perCandle = tradeRunning ? SIM_TICKS_PER_CANDLE : IDLE_TICKS_PER_CANDLE;
 
-if (!simRunningRef.current) {
-  simRunningRef.current = true;
-  if (justEndedTrade && sim.candles.length > 0) {
-    const hold = 4 + Math.floor(Math.random() * 3);
-    sim.startIdx = sim.candles.length - 1;
-    sim.ticks = perCandle - hold;
-  } else {
-    sim.ticks = 0;
-    sim.startIdx = sim.candles.length;
-  }
-}
+    if (!simRunningRef.current) {
+      simRunningRef.current = true;
+      if (justEndedTrade && sim.candles.length > 0) {
+        const hold = 4 + Math.floor(Math.random() * 3);
+        sim.startIdx = sim.candles.length - 1;
+        sim.ticks = perCandle - hold;
+      } else {
+        sim.ticks = 0;
+        sim.startIdx = sim.candles.length;
+      }
+    }
 
-const step = Math.floor(sim.ticks / perCandle);
+    const step = Math.floor(sim.ticks / perCandle);
     const idx = sim.startIdx + (tradeRunning ? Math.min(SIM_MAX_CANDLES - 1, step) : step);
     sim.ticks++;
 
@@ -801,7 +831,77 @@ const step = Math.floor(sim.ticks / perCandle);
 
   useEffect(() => {
     if (isChartReady) updateVisuals(tradeLines);
-  }, [tradeLines, isChartReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tradeLines, isChartReady, interval]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ── drag & drop TP / SL ── */
+  const handleLinePointerDown = (target: "tp" | "sl", e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canAdjustTpSl || !seriesRef.current || !overlayRef.current || !latestTradeLinesRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+
+    const rect = overlayRef.current.getBoundingClientRect();
+    const pointerY = e.clientY - rect.top;
+    const currentVal = target === "tp" ? latestTradeLinesRef.current.tp : latestTradeLinesRef.current.sl;
+    const lineY = Number.isFinite(currentVal) ? seriesRef.current.priceToCoordinate(currentVal) : null;
+    dragOffsetYRef.current = lineY !== null ? pointerY - lineY : 0;
+    draggingRef.current = target;
+    setDraggingTarget(target);
+  };
+
+  const handleLinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const target = draggingRef.current;
+    const lines = latestTradeLinesRef.current;
+    if (!target || !canAdjustTpSl || !seriesRef.current || !overlayRef.current || !lines) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const rect = overlayRef.current.getBoundingClientRect();
+    const rawY = Math.min(Math.max(e.clientY - rect.top - dragOffsetYRef.current, 4), Math.max(4, rect.height - 4));
+    const rawPriceBranded = seriesRef.current.coordinateToPrice(rawY);
+    if (rawPriceBranded === null || !Number.isFinite(rawPriceBranded)) return;
+    const rawPrice = rawPriceBranded as number;
+
+    const entry = lines.entry;
+    const isBuy = lines.side.toUpperCase() === "BUY";
+    const abs = Math.abs(entry > 0 ? entry : rawPrice);
+    const decimals =
+      abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
+    const minStep = Math.pow(10, -decimals);
+
+    let nextPrice = rawPrice;
+    if (entry > 0) {
+      if (target === "tp") {
+        nextPrice = isBuy ? Math.max(entry + minStep, rawPrice) : Math.min(entry - minStep, rawPrice);
+      } else {
+        nextPrice = isBuy ? Math.min(entry - minStep, rawPrice) : Math.max(entry + minStep, rawPrice);
+      }
+    }
+    nextPrice = Math.max(minStep, Number(nextPrice.toFixed(decimals)));
+
+    onTpSlChange?.(target === "tp" ? { tp: nextPrice } : { sl: nextPrice });
+  };
+
+  const handleLinePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = null;
+    setDraggingTarget(null);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const dragHandlers = (target: "tp" | "sl") =>
+    canAdjustTpSl
+      ? {
+          onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => handleLinePointerDown(target, e),
+          onPointerMove: handleLinePointerMove,
+          onPointerUp: handleLinePointerUp,
+          onPointerCancel: handleLinePointerUp,
+        }
+      : {};
 
   const calcPnl = (target: number) => {
     if (!tradeLines || !Number.isFinite(target) || !tradeLines.entry) return 0;
@@ -816,6 +916,8 @@ const step = Math.floor(sim.ticks / perCandle);
     const { entry, amount = 0, leverage = 1 } = tradeLines;
     return ((amount * leverage) / entry).toFixed(4);
   };
+
+  const isBuySide = tradeLines?.side.toUpperCase() === "BUY";
 
   return (
     <div className="flex-1 min-h-0 w-full bg-black relative overflow-hidden flex flex-col">
@@ -841,14 +943,49 @@ const step = Math.floor(sim.ticks / perCandle);
           </Select>
         </div>
       </div>
+
       <div className="absolute inset-0 h-full w-full" ref={container} />
+
       {tradeLines && (
-        <div className="absolute inset-0 pointer-events-none z-10">
+        <div
+          ref={overlayRef}
+          className={cn(
+            "absolute inset-0 z-10",
+            draggingTarget ? "pointer-events-auto cursor-ns-resize touch-none" : "pointer-events-none"
+          )}
+        >
+          {/* full-width drag hit areas */}
+          {canAdjustTpSl &&
+            (["tp", "sl"] as const).map((t) => {
+              const y = t === "tp" ? badgeY.tp : badgeY.sl;
+              if (y === null) return null;
+              const color = t === "tp" ? "#00E676" : "#FF1744";
+              return (
+                <div
+                  key={t}
+                  {...dragHandlers(t)}
+                  style={{ top: y }}
+                  className="absolute left-0 right-16 h-6 -translate-y-1/2 pointer-events-auto cursor-ns-resize touch-none group"
+                >
+                  <div
+                    className="w-full h-[2px] mt-[11px] transition-opacity opacity-0 group-hover:opacity-40"
+                    style={{ background: color, opacity: draggingTarget === t ? 0.9 : undefined }}
+                  />
+                </div>
+              );
+            })}
+
           {badgeY.tp !== null && (
             <div
-              className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#00E676] text-[#00E676] text-xs font-semibold px-3 py-1 rounded-lg"
+              {...dragHandlers("tp")}
+              className={cn(
+                "absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#00E676] text-[#00E676] text-xs font-semibold px-3 py-1.5 md:py-1 rounded-lg select-none transition-shadow",
+                canAdjustTpSl && "pointer-events-auto cursor-ns-resize touch-none",
+                draggingTarget === "tp" && "ring-2 ring-[#00E676]/50"
+              )}
               style={{ top: badgeY.tp }}
             >
+              {canAdjustTpSl && <DragGripIcon />}
               <span>{calcQty()}</span>|
               <span>
                 {calcPnl(tradeLines.tp) >= 0 ? "+" : ""}
@@ -856,17 +993,16 @@ const step = Math.floor(sim.ticks / perCandle);
               </span>
             </div>
           )}
+
           {badgeY.entry !== null && (
             <div
               className={cn(
                 "absolute right-28 -translate-y-1/2 flex items-center gap-2 text-xs font-semibold rounded-lg pr-2 border bg-black",
-                tradeLines.side.toUpperCase() === "BUY" ? "border-blue-500 text-blue-400" : "border-[#FF1744] text-[#FF1744]"
+                isBuySide ? "border-blue-500 text-blue-400" : "border-[#FF1744] text-[#FF1744]"
               )}
               style={{ top: badgeY.entry }}
             >
-              <span
-                className={`${tradeLines.side.toUpperCase() === "BUY" ? "bg-blue-500" : "bg-[#FF1744]"} p-1 px-2 rounded-l-lg text-white`}
-              >
+              <span className={cn("p-1 px-2 rounded-l-lg text-white", isBuySide ? "bg-blue-500" : "bg-[#FF1744]")}>
                 {calcQty()}
               </span>
               <span>
@@ -881,11 +1017,18 @@ const step = Math.floor(sim.ticks / perCandle);
               )}
             </div>
           )}
+
           {badgeY.sl !== null && (
             <div
-              className="absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#FF1744] text-[#FF1744] text-xs font-semibold px-3 py-1 rounded-lg"
+              {...dragHandlers("sl")}
+              className={cn(
+                "absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#FF1744] text-[#FF1744] text-xs font-semibold px-3 py-1.5 md:py-1 rounded-lg select-none transition-shadow",
+                canAdjustTpSl && "pointer-events-auto cursor-ns-resize touch-none",
+                draggingTarget === "sl" && "ring-2 ring-[#FF1744]/50"
+              )}
               style={{ top: badgeY.sl }}
             >
+              {canAdjustTpSl && <DragGripIcon />}
               <span>{calcQty()}</span>|
               <span>{calcPnl(tradeLines.sl).toFixed(2)} USD</span>
             </div>
@@ -1056,25 +1199,275 @@ function TradeSetupCard({ data, onApply, closeHref }: { data: any; onApply: (d: 
   );
 }
 
+/* ───────────────────────── FAKE NAVBAR (same UI as dashboard Navbar) ───────────────────────── */
+
+function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: () => void }) {
+  const [key, setKey] = useState("");
+  const [secret, setSecret] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [showTip, setShowTip] = useState(false);
+
+  useEffect(() => {
+    setKey(randomKey(64));
+    setSecret(randomKey(64));
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const connect = async () => {
+    setLoading(true);
+    await sleep(900);
+    toast("Binance Connected");
+    setLoading(false);
+    onClose();
+  };
+
+  return (
+    <>
+      <div className="fixed inset-0 z-40" onClick={onClose} />
+      <motion.div
+        initial={{ opacity: 0, y: -6, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: -6, scale: 0.98 }}
+        transition={{ duration: 0.15 }}
+        className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl ring-1 ring-white/[0.06]"
+      >
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <BinanceIcon className="h-4 w-4 text-white" />
+            <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
+          </div>
+          <button onClick={onClose} aria-label="Close" className="cursor-pointer text-white/40 transition-colors hover:text-white">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className={labelClass}>API key</label>
+          <input
+            type="text"
+            autoComplete="off"
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+            placeholder="Paste your API key"
+            className={fieldClass}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className={labelClass}>Secret key</label>
+          <input
+            type="password"
+            autoComplete="off"
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && connect()}
+            placeholder="Paste your API secret"
+            className={fieldClass}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label className={cn(labelClass, "flex items-center gap-1.5")}>
+            Whitelist this IP
+            <Tooltip open={showTip || undefined}>
+              <TooltipTrigger asChild>
+                <button type="button" className="outline-none">
+                  <Info
+                    onClick={() => window.innerWidth < 768 && setShowTip((v) => !v)}
+                    size={12}
+                    className="text-white/30 transition-colors hover:text-white/70"
+                  />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>Copy this IP to Binance&apos;s IP restriction setting.</p>
+              </TooltipContent>
+            </Tooltip>
+          </label>
+
+          <div
+            onClick={() => {
+              navigator.clipboard.writeText(SERVER_IP);
+              toast("IP copied");
+            }}
+            className="flex cursor-pointer items-center justify-between rounded-lg bg-white/5 px-3 py-2.5 text-sm transition-colors hover:bg-white/10"
+          >
+            <span className="text-white/90">{SERVER_IP}</span>
+            <Copy size={14} className="text-white/40" />
+          </div>
+        </div>
+
+        <button
+          onClick={connect}
+          disabled={loading || !key.trim() || !secret.trim()}
+          className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-white py-2.5 text-sm font-semibold text-black transition-all hover:bg-white/90 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          {loading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
+        </button>
+
+        <div className="space-y-2 border-t border-white/5 pt-3 text-center text-xs text-white/50">
+          <p>
+            No Binance account?{" "}
+            <a
+              href={BINANCE_REF_LINK}
+              target="_blank"
+              rel="noopener noreferrer sponsored"
+              className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+            >
+              Create one free
+            </a>
+          </p>
+          <p>
+            Need help?{" "}
+            <a href={GMAIL_LINK} className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
+              Support
+            </a>{" "}
+            ·{" "}
+            <button
+              type="button"
+              onClick={onDemo}
+              className="cursor-pointer text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+            >
+              Watch step-by-step demo
+            </button>
+          </p>
+        </div>
+      </motion.div>
+    </>
+  );
+}
+
+function FakeNavbar({
+  balanceInput,
+  onBalanceChange,
+  isVerified,
+  isExecuted,
+  onPump,
+  onDump,
+  onUpgrade,
+}: {
+  balanceInput: string;
+  onBalanceChange: (v: string) => void;
+  isVerified: boolean;
+  isExecuted: boolean;
+  onPump: () => void;
+  onDump: () => void;
+  onUpgrade: () => void;
+}) {
+  const pathname = usePathname();
+  const [showBinance, setShowBinance] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
+
+  const openDemo = () => {
+    setShowBinance(false);
+    setDemoOpen(true);
+  };
+
+  return (
+    <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-3 md:px-12 border-b border-white/5 relative z-30">
+      {/* LOGO = PUMP (only while a trade is open) */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        onClick={() => isExecuted && onPump()}
+        className="h-8 md:h-10 cursor-pointer select-none"
+        src="/logo.png"
+        alt="Richacle"
+        draggable={false}
+      />
+
+      <div className="relative">
+        <div className="flex items-center gap-1 ">
+          {/* Demo */}
+          <button
+            type="button"
+            onClick={openDemo}
+            aria-label="Watch demo"
+            className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
+          >
+            <Play size={13} className="fill-white text-white" />
+            <span className="hidden md:inline">Demo</span>
+          </button>
+
+          {/* fake balance (editable) */}
+          <div className="flex items-center pl-2 text-sm font-medium text-white  sm:px-3 sm:text-base">
+            <span className="mr-1">$</span>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={balanceInput}
+              onChange={(e) => onBalanceChange(e.target.value.replace(/[^0-9.]/g, ""))}
+              onBlur={() => {
+                const n = parseFloat(balanceInput);
+                onBalanceChange(isNaN(n) ? "0.00" : n.toFixed(2));
+              }}
+              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+              style={{ width: `${Math.max(balanceInput.length, 4) + 1}ch` }}
+              className="select-text bg-transparent border-none outline-none focus:ring-0 p-0 text-white"
+            />
+          </div>
+
+          {/* Binance (fake) */}
+          <button
+            type="button"
+            onClick={() => setShowBinance((v) => !v)}
+            aria-label="Connect Binance"
+            aria-expanded={showBinance}
+            className={`${navBtnClass} px-2 py-1.5 md:px-3.5`}
+          >
+            <span className="hidden md:inline">Binance</span>
+            <BinanceIcon className="h-5 w-5 text-white md:hidden" />
+          </button>
+
+          {!isVerified && (
+            <button
+              type="button"
+              onClick={onUpgrade}
+              className="relative hidden sm:inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
+            >
+              Upgrade
+              <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[11px]">
+                🎁
+              </span>
+            </button>
+          )}
+
+          {/* AGENT: opens the agent on mobile; while a trade is open a click = DUMP */}
+          <Link
+            href={`${pathname}?agent=true`}
+            onClick={(e) => {
+              if (isExecuted) {
+                e.preventDefault();
+                onDump();
+              }
+            }}
+            className={`${navBtnClass} px-2 py-1.5`}
+          >
+            Agent
+          </Link>
+        </div>
+
+        <AnimatePresence>
+          {showBinance && <FakeBinancePopover onClose={() => setShowBinance(false)} onDemo={openDemo} />}
+        </AnimatePresence>
+      </div>
+
+      <DemoVideoModal open={demoOpen} onClose={() => setDemoOpen(false)} videoUrl={DEMO_VIDEO_URL} />
+    </nav>
+  );
+}
+
 /* ───────────────────────── MAIN PAGE ───────────────────────── */
 
 function VibeTradingUIContent() {
   const searchParams = useSearchParams();
   const pathname = usePathname();
 
-  // Binance connect popup (demo only)
-  const [showBinance, setShowBinance] = useState(false);
-  const [bnKey, setBnKey] = useState("");
-  const [bnSecret, setBnSecret] = useState("");
-  const [bnLoading, setBnLoading] = useState(false);
-  const [showBnTip, setShowBnTip] = useState(false);
-
-  useEffect(() => {
-    setBnKey(randomKey(64));
-    setBnSecret(randomKey(64));
-  }, []);
-
-  // fake paper balance (navbar, editable). QuickTradeDemo uses this for 10% / 50% etc.
+  // fake paper balance (navbar, editable)
   const [balanceInput, setBalanceInput] = useState("2571.38");
   const balance = parseFloat(balanceInput) || 0;
 
@@ -1084,6 +1477,8 @@ function VibeTradingUIContent() {
   const [isClosing, setIsClosing] = useState(false);
   const [isExecuted, setIsExecuted] = useState(false);
   const [activeLines, setActiveLines] = useState<TradeLines | null>(null);
+  const [chartTpSl, setChartTpSl] = useState<ExternalTpSl | null>(null);
+  const [isWidgetActive, setIsWidgetActive] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
   const [currentPrice, setCurrentPrice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
@@ -1116,6 +1511,9 @@ function VibeTradingUIContent() {
   linesRef.current = activeLines;
   isClosingRef.current = isClosing;
 
+  // TP/SL can be dragged only while the trade is being set up (not yet opened)
+  const canAdjustTpSl = !!activeLines && isWidgetActive && !isTrading && !isExecuted;
+
   const redirectToUpgrade = () => {
     window.location.href = `https://mellvitta.vercel.app/pricing?email=${encodeURIComponent(email)}`;
   };
@@ -1145,7 +1543,7 @@ function VibeTradingUIContent() {
     if (!email) return;
     (async () => {
       try {
-        const res = await fetch(`https://api.richacle.com/user/${email}`);
+        const res = await fetch(`${API_BASE}/user/${email}`);
         const data = await res.json();
         setIsVerified(!!data?.active);
       } catch (error) {
@@ -1191,6 +1589,8 @@ function VibeTradingUIContent() {
 
   /* ── Quick Trade ↔ chart lines ── */
   const drawQuickSignal = React.useCallback((l: QuickLines) => {
+    setIsWidgetActive(true);
+    setChartTpSl(null);
     setActiveLines({ ...l, startTime: Math.floor(Date.now() / 1000) });
   }, []);
 
@@ -1198,7 +1598,28 @@ function VibeTradingUIContent() {
     setActiveLines((prev) => (prev ? { ...prev, ...patch } : prev));
   }, []);
 
-  const clearQuickSignal = React.useCallback(() => setActiveLines(null), []);
+  const handleChartTpSlChange = React.useCallback((patch: { tp?: number; sl?: number }) => {
+    setActiveLines((prev) =>
+      prev
+        ? {
+            ...prev,
+            ...(patch.tp !== undefined ? { tp: patch.tp } : {}),
+            ...(patch.sl !== undefined ? { sl: patch.sl } : {}),
+          }
+        : prev
+    );
+    setChartTpSl((prev) => ({
+      tp: patch.tp !== undefined ? String(patch.tp) : undefined,
+      sl: patch.sl !== undefined ? String(patch.sl) : undefined,
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }, []);
+
+  const clearQuickSignal = React.useCallback(() => {
+    setActiveLines(null);
+    setChartTpSl(null);
+    setIsWidgetActive(false);
+  }, []);
 
   /* ── AUTO CLOSE when the (simulated or live) price crosses TP / SL ── */
   useEffect(() => {
@@ -1262,28 +1683,28 @@ function VibeTradingUIContent() {
     };
   }, [isExecuted]);
 
- /* ── IDLE: after a trade closes the price keeps moving like a calm real market ── */
-useEffect(() => {
-  if (isExecuted) return;
-  if (!hasSim) {
-    setSimPrice(null);
-    return;
-  }
-  let p = parseFloat(currentPriceRef.current || "");
-  if (!p) return;
-  const anchor = p;
-  const decimals = priceDecimals(p);
-  let drift = 0;
-  const id = setInterval(() => {
-    drift = drift * 0.9 + (Math.random() - 0.5) * IDLE_DRIFT;
-    const noise = (Math.random() - 0.5) * IDLE_NOISE;
-    const pull = ((anchor - p) / anchor) * IDLE_PULL;
-    p = p * (1 + drift + noise + pull);
-    setSimPrice(p);
-    setCurrentPrice(p.toFixed(decimals));
-  }, SIM_TICK_MS);
-  return () => clearInterval(id);
-}, [isExecuted, hasSim]);
+  /* ── IDLE: after a trade closes the price keeps moving like a calm real market ── */
+  useEffect(() => {
+    if (isExecuted) return;
+    if (!hasSim) {
+      setSimPrice(null);
+      return;
+    }
+    let p = parseFloat(currentPriceRef.current || "");
+    if (!p) return;
+    const anchor = p;
+    const decimals = priceDecimals(p);
+    let drift = 0;
+    const id = setInterval(() => {
+      drift = drift * 0.9 + (Math.random() - 0.5) * IDLE_DRIFT;
+      const noise = (Math.random() - 0.5) * IDLE_NOISE;
+      const pull = ((anchor - p) / anchor) * IDLE_PULL;
+      p = p * (1 + drift + noise + pull);
+      setSimPrice(p);
+      setCurrentPrice(p.toFixed(decimals));
+    }, SIM_TICK_MS);
+    return () => clearInterval(id);
+  }, [isExecuted, hasSim]);
 
   /* ── PUMP / DUMP (logo = pump, Agent = dump) ── */
   const nudgePrice = (dir: 1 | -1) => {
@@ -1299,9 +1720,6 @@ useEffect(() => {
     setSimPrice(p);
     setCurrentPrice(p.toFixed(priceDecimals(entry)));
   };
-
-  const handlePump = () => nudgePrice(1);
-  const handleDump = () => nudgePrice(-1);
 
   /* ── PAPER TRADE: OPEN (QuickTradeDemo expects true / false) ── */
   const handleAccept = async (tradeParams: TradeParams) => {
@@ -1382,7 +1800,9 @@ useEffect(() => {
     ]);
 
     nudgeRef.current = 0;
+    setIsWidgetActive(false);
     setActiveLines(null);
+    setChartTpSl(null);
     setIsExecuted(false);
     hasClosedRef.current = false;
     setIsClosing(false);
@@ -1503,7 +1923,7 @@ useEffect(() => {
       formData.append("model", selectedModel);
       formData.append("symbol", activeSymbol);
 
-      await streamChat("https://api.richacle.com/api/chat", formData, onEvent);
+      await streamChat(`${API_BASE}/api/chat`, formData, onEvent);
 
       if (raf) cancelAnimationFrame(raf);
       flushTokens();
@@ -1546,7 +1966,7 @@ useEffect(() => {
     try {
       const formData = new FormData();
       formData.append("email", email);
-      await fetch("https://api.richacle.com/api/clear-memory", { method: "POST", body: formData });
+      await fetch(`${API_BASE}/api/clear-memory`, { method: "POST", body: formData });
       setMessages([]);
     } catch {
       toast.error("Failed to start a new chat.");
@@ -1570,197 +1990,41 @@ useEffect(() => {
 
   return (
     <div className="flex flex-col overflow-hidden h-[100dvh]">
-      <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-4 md:px-6 border-b border-white/5 relative z-50">
-        {/* LOGO = PUMP (only while a trade is open) */}
-        <h1
-          onClick={() => isExecuted && handlePump()}
-          className="md:text-3xl text-2xl text-white font-semibold theseason cursor-pointer flex items-center select-none"
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="md:h-10 h-8" src="/logo.png" alt="logo" draggable={false} />
-        </h1>
-
-        <div className="flex items-center">
-          <div className="flex items-center text-sm font-semibold text-white tabular-nums">
-            <span>$</span>
-            <input
-              type="text"
-              value={balanceInput}
-              onChange={(e) => setBalanceInput(e.target.value.replace(/[^0-9.]/g, ""))}
-              onBlur={() => {
-                const n = parseFloat(balanceInput);
-                setBalanceInput(isNaN(n) ? "0.00" : n.toFixed(2));
-              }}
-              onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-              style={{ width: `${Math.max(balanceInput.length, 4) + 1}ch` }}
-              className="bg-transparent border-none outline-none focus:ring-0 p-0 text-white"
-            />
-          </div>
-
-          <div className="relative">
-            <button
-              onClick={() => setShowBinance((v) => !v)}
-              className="flex items-center justify-center h-9 px-4 rounded-full transition-colors cursor-pointer text-sm font-semibold text-white"
-            >
-              <p className="md:flex hidden">Binance</p>
-              <p className="flex md:hidden">
-                <BinanceIcon className="h-5 w-5 text-white" />
-              </p>
-            </button>
-
-            <AnimatePresence>
-              {showBinance && (
-                <>
-                  <div className="fixed inset-0 z-40" onClick={() => setShowBinance(false)} />
-
-                  <motion.div
-                    initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                    transition={{ duration: 0.15 }}
-                    className="absolute -right-12 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[300px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <BinanceIcon className="h-4 w-4 text-white" />
-                        <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
-                      </div>
-                      <button
-                        onClick={() => setShowBinance(false)}
-                        aria-label="Close"
-                        className="cursor-pointer text-white/40 transition-colors hover:text-white"
-                      >
-                        <X size={16} />
-                      </button>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className={bnLabel}>API key</label>
-                      <input
-                        type="text"
-                        autoComplete="off"
-                        value={bnKey}
-                        onChange={(e) => setBnKey(e.target.value)}
-                        placeholder="Paste your API key"
-                        className={bnField}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className={bnLabel}>Secret key</label>
-                      <input
-                        type="password"
-                        autoComplete="off"
-                        value={bnSecret}
-                        onChange={(e) => setBnSecret(e.target.value)}
-                        placeholder="Paste your API secret"
-                        className={bnField}
-                      />
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <label className={cn(bnLabel, "flex items-center gap-1.5")}>
-                        Whitelist this IP
-                        <Tooltip open={showBnTip || undefined}>
-                          <TooltipTrigger asChild>
-                            <button type="button" className="outline-none">
-                              <Info
-                                onClick={() => window.innerWidth < 768 && setShowBnTip((v) => !v)}
-                                size={12}
-                                className="text-white/30 transition-colors hover:text-white/70"
-                              />
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            <p>Copy this IP to Binance&apos;s IP restriction setting.</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </label>
-
-                      <div
-                        onClick={() => {
-                          navigator.clipboard.writeText(SERVER_IP);
-                          toast("IP copied");
-                        }}
-                        className="flex cursor-pointer items-center justify-between rounded-lg bg-white/5 px-3 py-2.5 text-sm transition-colors hover:bg-white/10"
-                      >
-                        <span className="text-white/90">{SERVER_IP}</span>
-                        <Copy size={14} className="text-white/40" />
-                      </div>
-                    </div>
-
-                    <button
-                      disabled={bnLoading || !bnKey.trim() || !bnSecret.trim()}
-                      onClick={async () => {
-                        setBnLoading(true);
-                        await sleep(900);
-                        toast("Binance Connected");
-                        setShowBinance(false);
-                        setBnLoading(false);
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-white py-2.5 text-sm font-semibold text-black transition-all hover:bg-white/90 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
-                    >
-                      {bnLoading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
-                    </button>
-
-                    <p className="border-t border-white/5 pt-3 text-center text-xs text-white/40">
-                      No Binance account?{" "}
-                      <a
-                        href={BINANCE_REF_LINK}
-                        target="_blank"
-                        rel="noopener noreferrer sponsored"
-                        className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
-                      >
-                        Create one free
-                      </a>
-                    </p>
-                    <p className=" text-center text-xs text-white/70">
-                    Need any help or issue?{" "}
-                    <a
-                      href={GMAIL_LINK}
-                      target="_blank"
-                      rel="noopener noreferrer sponsored"
-                      className="text-white underline decoration-white/50 underline-offset-2 hover:decoration-white"
-                    >
-                      Help & Support
-                    </a>
-                  </p>
-                  </motion.div>
-                </>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* AGENT = DUMP (only while a trade is open) */}
-          <h1 onClick={() => isExecuted && handleDump()} className="cursor-pointer select-none">
-            Agent
-          </h1>
-        </div>
-      </nav>
+      <FakeNavbar
+        balanceInput={balanceInput}
+        onBalanceChange={setBalanceInput}
+        isVerified={isVerified}
+        isExecuted={isExecuted}
+        onPump={() => nudgePrice(1)}
+        onDump={() => nudgePrice(-1)}
+        onUpgrade={redirectToUpgrade}
+      />
 
       <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
         {/* LEFT: chart + Quick Trade */}
         <div className="flex-[7] flex flex-col-reverse md:flex-row min-w-0 min-h-0 relative">
           <QuickTradeDemo
-  email={email}
-  symbol={activeSymbol}
-  timeframe={activeTimeframe}
-  price={currentPrice}
-  balance={balance}
-  isExecuted={isExecuted}
-  isTrading={isTrading}
-  isClosing={isClosing}
-  setup={pendingSetup}
-  onSignal={drawQuickSignal}
-  onLinesChange={handleLinesChange}
-  onClear={clearQuickSignal}
-  onTrade={handleAccept}
-  onClose={() => handleCloseOrder(activeSymbol)}
-  onOutOfCredits={() => {
-    toast("You've run out of credits. Please upgrade your plan.");
-    redirectToUpgrade();
-  }}
-/>
+            email={email}
+            symbol={activeSymbol}
+            timeframe={activeTimeframe}
+            price={currentPrice}
+            balance={balance}
+            isExecuted={isExecuted}
+            isTrading={isTrading}
+            isClosing={isClosing}
+            externalTpSl={chartTpSl}
+            setup={pendingSetup}
+            onSignal={drawQuickSignal}
+            onLinesChange={handleLinesChange}
+            onClear={clearQuickSignal}
+            onTrade={handleAccept}
+            onClose={() => handleCloseOrder(activeSymbol)}
+            onOutOfCredits={() => {
+              toast("You've run out of credits. Please upgrade your plan.");
+              redirectToUpgrade();
+            }}
+          />
+
           <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
             <AdvancedChart
               symbol={activeSymbol}
@@ -1773,6 +2037,8 @@ useEffect(() => {
               }}
               onClose={() => handleCloseOrder(activeSymbol)}
               canClose={isExecuted && !isClosing}
+              canAdjustTpSl={canAdjustTpSl}
+              onTpSlChange={handleChartTpSlChange}
               onSymbolChange={(s) => {
                 setCurrentPrice(null);
                 setHasSim(false);
@@ -1790,7 +2056,7 @@ useEffect(() => {
             !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
           )}
         >
-          <div className="bg-black flex justify-end items-center p-2 px-4 gap-2">
+          <div className="bg-black flex justify-end items-center p-2 px-4 gap-2 z-50">
             <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right">
               <Plus size={20} />
             </h1>
@@ -1881,6 +2147,7 @@ useEffect(() => {
                   className="select-text relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
                 />
               </div>
+
               <div className="flex justify-between items-center mt-auto">
                 <div className="flex items-center gap-2">
                   <div className="relative">
@@ -1915,6 +2182,7 @@ useEffect(() => {
                     }}
                   />
                 </div>
+
                 <button
                   onClick={() => handleSend()}
                   disabled={sendDisabled}
