@@ -490,7 +490,7 @@ export default function QuickTradeDemo({
         "bg-black text-zinc-100 select-none overflow-x-hidden",
         isDesktop
           ? // laptop: fixed 300px side panel, full height, scrolls if it ever overflows
-            "w-[300px] shrink-0 h-full overflow-y-auto border-l border-white/10 px-3.5 pt-4"
+            "w-[300px] shrink-0 h-full overflow-y-auto px-3.5 pt-4"
           : // mobile: full-width block under the chart
             "w-full max-w-full px-3.5 pt-3"
       )}

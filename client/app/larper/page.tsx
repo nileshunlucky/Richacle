@@ -1390,7 +1390,6 @@ function FakeNavbar({
             className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
           >
             <Play size={13} className="fill-white text-white" />
-            <span className="hidden md:inline">Demo</span>
           </button>
 
           {/* fake balance (editable) */}
