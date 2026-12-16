@@ -43,6 +43,9 @@ interface Props {
   isExecuted: boolean;
   isTrading: boolean;
   isClosing: boolean;
+  /** Laptop layout: 300px side panel, leverage / TP / SL always visible.
+   *  When omitted, falls back to a (min-width: 768px) media query. */
+  laptop?: boolean;
   setup?: QuickSetup | null;
   externalTpSl?: ExternalTpSl | null; // TP/SL dragged on the chart
   onSignal: (lines: QuickLines) => void;
@@ -109,6 +112,7 @@ export default function QuickTradeDemo({
   isExecuted,
   isTrading,
   isClosing,
+  laptop,
   setup,
   externalTpSl,
   onSignal,
@@ -135,14 +139,17 @@ export default function QuickTradeDemo({
   const [why, setWhy] = useState(false);
 
   // laptop: leverage / TP / SL always visible. mobile: toggle.
-  const [isDesktop, setIsDesktop] = useState(false);
+  // The page passes `laptop` explicitly; the media query is only a fallback when it is not passed.
+  const [mqDesktop, setMqDesktop] = useState(false);
   useEffect(() => {
+    if (laptop !== undefined) return;
     const mq = window.matchMedia("(min-width: 768px)");
-    const f = () => setIsDesktop(mq.matches);
+    const f = () => setMqDesktop(mq.matches);
     f();
     mq.addEventListener("change", f);
     return () => mq.removeEventListener("change", f);
-  }, []);
+  }, [laptop]);
+  const isDesktop = laptop ?? mqDesktop;
   const expanded = open || isDesktop;
 
   const tradeInFlightRef = useRef(false);
@@ -479,7 +486,14 @@ export default function QuickTradeDemo({
 
   return (
     <div
-      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 pt-3 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:border-l md:border-white/10 md:pt-4"
+      className={cn(
+        "bg-black text-zinc-100 select-none overflow-x-hidden",
+        isDesktop
+          ? // laptop: fixed 300px side panel, full height, scrolls if it ever overflows
+            "w-[300px] shrink-0 h-full overflow-y-auto border-l border-white/10 px-3.5 pt-4"
+          : // mobile: full-width block under the chart
+            "w-full max-w-full px-3.5 pt-3"
+      )}
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
       {/* SELL / AI / BUY */}
@@ -572,7 +586,7 @@ export default function QuickTradeDemo({
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
             placeholder="Amount"
-            className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
+            className="select-text flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
           />
           <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
             Avail {fmtMoney(balance)}
@@ -702,7 +716,7 @@ export default function QuickTradeDemo({
                     value={r.val}
                     onChange={(e) => editLevel(r.k, e.target.value)}
                     placeholder="Required"
-                    className="flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-sm font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
+                    className="select-text flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-sm font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
                   />
                 </div>
               ))}
