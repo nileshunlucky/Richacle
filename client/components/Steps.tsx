@@ -185,7 +185,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /* ------------------------------ Card 1 ------------------------------ */
-/* Connect Binance Futures */
+/* Connect Binance */
 
 function ConnectBinanceUI() {
   const [apiKey, setApiKey] = useState("")
@@ -204,7 +204,7 @@ function ConnectBinanceUI() {
           </svg>
         </span>
         <div>
-          <div className="text-sm font-medium text-zinc-900">Binance Futures</div>
+          <div className="text-sm font-medium text-zinc-900">Binance</div>
           <div className="text-[10px] text-zinc-400">{connected ? "Connected" : "Not connected"}</div>
         </div>
       </div>
@@ -608,7 +608,7 @@ export default function TradingSolution() {
         {/* 1 — Connect Binance */}
         <Card>
           <div className="pt-7">
-            <CardText title="Connect Binance Futures.">
+            <CardText title="Connect Binance.">
               Link your account with an API key &amp; secret in seconds.{" "}
               <span className="text-zinc-700">Trade straight from Richacle.. no withdrawal access needed.</span>
             </CardText>

@@ -1239,7 +1239,7 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <BinanceIcon className="h-4 w-4 text-white" />
-            <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
+            <h2 className="text-sm font-semibold">Connect Binance</h2>
           </div>
           <button onClick={onClose} aria-label="Close" className="cursor-pointer text-white/40 transition-colors hover:text-white">
             <X size={16} />

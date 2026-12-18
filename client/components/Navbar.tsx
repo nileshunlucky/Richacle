@@ -290,7 +290,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <BinanceIcon className="h-4 w-4 text-white" />
-                      <h2 className="text-sm font-semibold">Connect Binance Futures</h2>
+                      <h2 className="text-sm font-semibold">Connect Binance</h2>
                     </div>
                     <button
                       onClick={() => setIsModalOpen(false)}

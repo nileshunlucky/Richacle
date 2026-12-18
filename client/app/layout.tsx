@@ -16,7 +16,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Richacle",
-  description: "Richacle is a AI Trading Agent. Scans the Market, Deeply research, Analysis, Risk Manage and Execute Trades using Brokers and Exchanges API.", // FIX
+  description: "Richacle is a Research and analysis AI Trading Software. Scans the Market in real time, Deeply research, Analysis, Risk Manage and more. also Connection of Brokers and Exchanges.", // FIX
   icons: {
     icon: "/icon.png",
   },
