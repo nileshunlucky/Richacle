@@ -46,9 +46,25 @@ const columns: FooterColumn[] = [
     ],
   },
   {
-    title: "Social Media",
-    links: [{ label: "Telegram", href: "https://www.t.me/richacle", external: false }],
-  },
+  title: "Social Media",
+  links: [
+    {
+      label: "Instagram",
+      href: "https://www.instagram.com/nileshhinnde",
+      external: false,
+    },
+    {
+      label: "YouTube",
+      href: "https://www.youtube.com/@nileshindee",
+      external: false,
+    },
+    {
+      label: "Telegram",
+      href: "https://t.me/richacle",
+      external: false,
+    },
+  ],
+},
 ];
 
 const linkClass =

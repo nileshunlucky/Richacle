@@ -342,20 +342,20 @@ const SymbolPicker = memo(function SymbolPicker({
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-3 w-64 bg-[#0d0d0d] rounded-2xl shadow-2xl overflow-hidden">
-          <div className="flex items-center gap-2 px-3 py-3">
-            <Search size={14} className="text-white/40" />
+        <div className="absolute top-full left-0 mt-2 w-64 bg-[#0d0d0d] rounded-xl shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-4">
+            <Search size={15} className="text-white/40" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search coin (BTC, ETH, SOL…)"
-              className="select-text flex-1 bg-transparent outline-none text-sm text-white placeholder:text-white/30"
+              placeholder="Search coin"
+              className="select-text flex-1 bg-transparent outline-none text-white placeholder:text-white/30"
             />
-            {query && <X size={14} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />}
+            {query && <X size={12} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />}
           </div>
 
-          <div className="max-h-80 overflow-y-auto custom-scrollbar p-1">
+          <div className="max-h-60 overflow-y-auto custom-scrollbar p-1">
             {loading && coins.length === 0 && <div className="p-4 text-center text-xs text-white/40">Loading…</div>}
             {!loading && filtered.length === 0 && <div className="p-4 text-center text-xs text-white/40">No coin found</div>}
             {filtered.map((c) => (
@@ -1390,7 +1390,6 @@ function FakeNavbar({
             className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
           >
             <Play size={13} className="fill-white text-white" />
-            <span className="hidden md:inline">Demo</span>
           </button>
 
           {/* fake balance (editable) */}
@@ -1466,6 +1465,15 @@ function FakeNavbar({
 function VibeTradingUIContent() {
   const searchParams = useSearchParams();
   const pathname = usePathname();
+
+  // laptop layout = 3 fixed panels (AI trade | chart | agent), no dependence on responsive breakpoints
+  const [laptop, setLaptop] = useState(false);
+  useEffect(() => {
+    const calc = () => setLaptop(window.innerWidth >= 768);
+    calc();
+    window.addEventListener("resize", calc);
+    return () => window.removeEventListener("resize", calc);
+  }, []);
 
   // fake paper balance (navbar, editable)
   const [balanceInput, setBalanceInput] = useState("2571.38");
@@ -2002,7 +2010,7 @@ function VibeTradingUIContent() {
 
       <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
         {/* LEFT: chart + Quick Trade */}
-        <div className="flex-[7] flex flex-col-reverse md:flex-row min-w-0 min-h-0 relative">
+        <div className={cn("flex-1 flex min-w-0 min-h-0 relative", laptop ? "flex-row" : "flex-col-reverse")}>
           <QuickTradeDemo
             email={email}
             symbol={activeSymbol}
@@ -2012,6 +2020,7 @@ function VibeTradingUIContent() {
             isExecuted={isExecuted}
             isTrading={isTrading}
             isClosing={isClosing}
+            laptop={laptop}
             externalTpSl={chartTpSl}
             setup={pendingSetup}
             onSignal={drawQuickSignal}
@@ -2052,15 +2061,19 @@ function VibeTradingUIContent() {
         {/* RIGHT: chat */}
         <div
           className={cn(
-            "flex-[2] flex flex-col bg-black min-w-[320px] max-w-[400px] transition-all md:relative isolate",
-            !showAgent ? "hidden md:flex" : "fixed inset-0 z-40 md:relative md:inset-auto"
+            "flex flex-col bg-black isolate transition-all",
+            laptop
+              ? "relative w-[340px] shrink-0 min-h-0"
+              : !showAgent
+              ? "hidden"
+              : "fixed inset-0 z-40"
           )}
         >
           <div className="bg-black flex justify-end items-center p-2 px-4 gap-2 z-50">
             <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right">
               <Plus size={20} />
             </h1>
-            <Link className="md:hidden flex" href={pathname}>
+            <Link className={laptop ? "hidden" : "flex"} href={pathname}>
               Close
             </Link>
           </div>
@@ -2094,8 +2107,8 @@ function VibeTradingUIContent() {
                   ) : typeof msg.content === "string" ? (
                     <div
                       className={cn(
-                        "max-w-[90%] p-3 text-[13px] leading-relaxed rounded-lg",
-                        msg.role === "user" ? "bg-zinc-900 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
+                        "max-w-[90%] p-3 text-[16px] leading-7 rounded-lg",
+                        msg.role === "user" ? "bg-zinc-950 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
                       )}
                     >
                       {highlightTrade(msg.content, "")}
@@ -2124,7 +2137,7 @@ function VibeTradingUIContent() {
               <div className="relative w-full">
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 w-full text-[14px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
+                  className="absolute inset-0 w-full text-[16px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
                   style={{ fontFamily: "inherit", lineHeight: "inherit" }}
                 >
                   {highlightTrade(prompt, "text-white")}
@@ -2144,7 +2157,7 @@ function VibeTradingUIContent() {
                     }
                   }}
                   placeholder=""
-                  className="select-text relative w-full bg-transparent border-none outline-none focus:ring-0 text-[14px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
+                  className="select-text relative block w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] leading-6 min-h-[24px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
                 />
               </div>
 
@@ -2217,10 +2230,73 @@ function VibeTradingUIContent() {
   );
 }
 
+/* ───────────────────────── LAPTOP STAGE (phone landscape → real 16:9 laptop) ─────────────────────────
+   On a landscape phone the same page is loaded inside a 1280×720 iframe and scaled to fit the screen
+   (black bars if the phone is wider than 16:9). Inside the iframe the viewport really is 1280×720, so
+   every Tailwind breakpoint (md / lg / xl), vh / dvh unit and window.innerWidth check behaves exactly
+   like on a laptop. Desktop and portrait mobile are untouched.
+   Want a bigger "screen"? Use 1440 × 810 (also 16:9). */
+
+const STAGE_W = 1280;
+const STAGE_H = 720;
+
+type StageState = { mode: "pending" } | { mode: "normal" } | { mode: "stage"; scale: number; src: string };
+
+function LaptopStage({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<StageState>({ mode: "pending" });
+
+  useEffect(() => {
+    const calc = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const insideStage = window.self !== window.top; // never nest the stage
+      const landscapePhone = !insideStage && w > h && h < 600;
+      setState(
+        landscapePhone
+          ? { mode: "stage", scale: Math.min(w / STAGE_W, h / STAGE_H), src: window.location.href }
+          : { mode: "normal" }
+      );
+    };
+    calc();
+    window.addEventListener("resize", calc);
+    window.addEventListener("orientationchange", calc);
+    return () => {
+      window.removeEventListener("resize", calc);
+      window.removeEventListener("orientationchange", calc);
+    };
+  }, []);
+
+  if (state.mode === "pending") return <div className="fixed inset-0 bg-black" />;
+  if (state.mode === "normal") return <>{children}</>;
+
+  return (
+    <div className="fixed inset-0 overflow-hidden bg-black">
+      <iframe
+        title="Laptop view"
+        src={state.src}
+        allow="clipboard-write; fullscreen"
+        style={{
+          position: "absolute",
+          left: "50%",
+          top: "50%",
+          width: STAGE_W,
+          height: STAGE_H,
+          border: 0,
+          background: "#000",
+          transform: `translate(-50%, -50%) scale(${state.scale})`,
+          transformOrigin: "center center",
+        }}
+      />
+    </div>
+  );
+}
+
 export default function VibeTradingUI() {
   return (
-    <Suspense fallback={null}>
-      <VibeTradingUIContent />
-    </Suspense>
+    <LaptopStage>
+      <Suspense fallback={null}>
+        <VibeTradingUIContent />
+      </Suspense>
+    </LaptopStage>
   );
 }
