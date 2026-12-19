@@ -1772,7 +1772,7 @@ function useDrawingTools({
       cancelAnimationFrame(raf);
       container.removeEventListener("pointerdown", onDown, true);
       container.removeEventListener("mousedown", swallowLegacy, true);
-      container.removeEventListener("touchstart", swallowLegacy, { capture: true, passive: true });
+      container.removeEventListener("touchstart", swallowLegacy, { capture: true });
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
