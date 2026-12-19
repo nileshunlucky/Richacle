@@ -76,10 +76,21 @@ HISTORY_LIMIT = 10
 HISTORY_CONTEXT = 6
 HISTORY_CONTENT_CAP = 4000
 
-DEFAULT_SL_PCT = {"1m": 0.003, "5m": 0.005, "15m": 0.008, "1h": 0.015, "4h": 0.03, "1d": 0.05}
-MAX_SL_PCT = {"1m": 0.008, "5m": 0.012, "15m": 0.02, "1h": 0.04, "4h": 0.07, "1d": 0.12}
+DEFAULT_SL_PCT = {"1m": 0.0025, "5m": 0.004, "15m": 0.006, "1h": 0.01, "4h": 0.018, "1d": 0.03}
+MAX_SL_PCT = {"1m": 0.006, "5m": 0.01, "15m": 0.015, "1h": 0.025, "4h": 0.04, "1d": 0.07}
 MIN_SL_PCT = 0.001
-RISK_REWARD = 3.0
+
+# Timeframe defaults: (target_rr, max_atr_multiplier_for_sl)
+TF_PROFILE = {
+    "1m": (1.6, 1.8),
+    "3m": (1.8, 1.9),
+    "5m": (1.8, 2.0),
+    "15m": (2.0, 2.2),
+    "30m": (2.1, 2.4),
+    "1h": (2.2, 2.5),
+    "4h": (2.5, 2.8),
+    "1d": (2.5, 3.0),
+}
 
 TF_SECS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
 FUTURE_BARS = 30  # how far right zones extend
@@ -145,22 +156,26 @@ AGENT_SYSTEM = (
     + "You are the Richacle Trade Agent, a professional crypto futures analyst. You MUST use "
     "web search for current news and social sentiment (X/Twitter, Reddit, news) on the coin "
     "you pick.\n\n"
-    "Timeframe: {tf}. Scale all targets to this timeframe's volatility.\n"
+    "Timeframe: {tf} | Setup style: {style_note} | Target R:R: ~1:{target_rr}.\n"
     "{market_block}\n"
+    "CRITICAL RULES FOR LEVELS & RISK:\n"
+    "- Base entry, stop-loss, and take-profit STRICTLY on the live Binance price, ATR14, and "
+    "support/resistance levels in the table above. NEVER copy stale prices from news articles.\n"
+    "- Place the stop-loss cleanly just beyond the nearest real support (BUY) or resistance "
+    "(SELL) within ~0.8x to {max_atr}x ATR14 from current price.\n"
+    "- Place the take-profit around 1:{target_rr} R:R (snapped near opposing support/resistance "
+    "when sensible, without creating unrealistic targets).\n\n"
     "Process: (1) scan the market data above and pick the single best setup, "
-    "(2) research the coin with web search, (3) technical analysis using the indicators "
-    "provided, (4) risk management, (5) verdict.\n"
-    "Use the real support and resistance levels from the table. Put the stop-loss just beyond "
-    "the nearest support (BUY) or resistance (SELL) when that distance is sensible for the "
-    "timeframe.\n\n"
+    "(2) research the coin with web search, (3) technical analysis using the real indicators, "
+    "(4) risk management, (5) verdict.\n\n"
     "Write the report in exactly this Markdown structure:\n"
     "## Setup: <SYMBOL> — <BUY or SELL>\n"
     "> one-sentence thesis\n\n"
     "### Market scan\n(1-3 bullets: why this coin over the others)\n"
     "### Research\n(2-4 bullets: news, sentiment, catalysts)\n"
     "### Technical analysis\n(3-4 bullets using the real indicators: trend, RSI, EMA, support/resistance)\n"
-    "### Risk management\n(entry zone, stop-loss level with reason, take-profit at 1:3 risk-to-reward, "
-    "suggested leverage, what invalidates the trade)\n"
+    "### Risk management\n(entry price, exact stop-loss price with reason, exact take-profit price "
+    "and R:R ratio, suggested leverage, what invalidates the trade)\n"
     "### Why <BUY or SELL>\n(2-3 sentences)\n\n"
     "Be honest: if the setup is weak, say so and give a low confidence. "
     "Finish with one short line noting this is not financial advice. " + FORMAT_RULES
@@ -172,7 +187,8 @@ EXTRACT_SYSTEM = (
     "Rules:\n"
     "- symbol: must be one of the candidates, BASE/USDT format.\n"
     "- side: BUY or SELL exactly as the report's verdict.\n"
-    "- stop_loss: the stop-loss PRICE from the report (below entry for BUY, above for SELL).\n"
+    "- stop_loss: the exact stop-loss PRICE from the report (below entry for BUY, above for SELL).\n"
+    "- take_profit: the exact take-profit PRICE from the report (above entry for BUY, below for SELL).\n"
     "- leverage: integer 1-125 suggested by the report, based on volatility.\n"
     "- confidence: integer 0-100 reflecting how strong the setup is.\n"
     "- research_summary: 3-4 plain sentences (no markdown): trend, key levels, sentiment, "
@@ -189,6 +205,7 @@ class TradeSetup(BaseModel):
     side: str = Field(description="'BUY' or 'SELL'.")
     leverage: int = Field(description="Leverage between 1 and 125.")
     stop_loss: float = Field(description="Stop loss price.")
+    take_profit: float = Field(description="Take profit price.")
     confidence: int = Field(description="Setup strength 0-100.")
     research_summary: str = Field(description="3-4 sentence plain-text summary and reason for the side.")
 
@@ -234,6 +251,47 @@ def sanitize_history(history: list) -> list[dict]:
 async def db(fn, *args, **kwargs):
     """Run blocking pymongo calls off the event loop."""
     return await asyncio.to_thread(fn, *args, **kwargs)
+
+
+def parse_trade_prefs(prompt: str, tf: str) -> dict:
+    """Derives target R:R, max ATR stop width, and style from the user prompt + timeframe."""
+    p = prompt.lower()
+    base_rr, max_atr = TF_PROFILE.get(tf, (2.0, 2.2))
+
+    # Check explicit R:R in prompt: "1:2", "1:1.5", "2:1", "rr 2", "2.5r"
+    explicit_rr: Optional[float] = None
+    for pat in (
+        r"\b1\s*:\s*(\d+(?:\.\d+)?)\b",
+        r"\b(\d+(?:\.\d+)?)\s*:\s*1\b",
+        r"\br[:/]?r\b[\s:=]*(\d+(?:\.\d+)?)\b",
+        r"\b(\d+(?:\.\d+)?)\s*r\b",
+    ):
+        m = re.search(pat, p)
+        if m:
+            val = float(m.group(1))
+            if 1.0 <= val <= 5.0:
+                explicit_rr = val
+                break
+
+    style = "standard"
+    if re.search(r"\b(scalp|quick|tight|short[- ]?term|intraday)\b", p):
+        style = "scalp"
+        if explicit_rr is None:
+            base_rr = min(base_rr, 1.8)
+        max_atr = min(max_atr, 1.8)
+    elif re.search(r"\b(swing|position|long[- ]?term|wide)\b", p):
+        style = "swing"
+        if explicit_rr is None:
+            base_rr = max(base_rr, 2.5)
+        max_atr = max(max_atr, 2.8)
+
+    target_rr = explicit_rr if explicit_rr is not None else base_rr
+    return {
+        "target_rr": round(target_rr, 2),
+        "explicit_rr": explicit_rr is not None,
+        "max_atr": round(max_atr, 1),
+        "style": style,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -304,22 +362,25 @@ def _cluster(points: list[tuple[int, float]], tol: float) -> list[dict]:
 
 
 def structure(a: dict, live: float) -> dict:
-    """Nearest strong supports / resistances (multi-touch levels rank higher) and the last swing leg."""
+    """Nearest strong supports / resistances (proximity-first with mild touch bonus) + swing leg."""
     h, l, atr = a["h"], a["l"], a["atr"]
     tol = 0.35 * atr
-    hi_piv, lo_piv = _pivots(h, high=True), _pivots(l, high=False)
+    hi_piv, lo_piv = _pivots(h, k=2, high=True), _pivots(l, k=2, high=False)
 
     def rank(groups: list[dict]) -> list[dict]:
-        return sorted(groups, key=lambda g: abs(g["price"] - live) / (1 + 0.5 * (g["n"] - 1)))
+        return sorted(
+            groups,
+            key=lambda g: abs(g["price"] - live) / (1 + 0.2 * min(g["n"] - 1, 3)),
+        )
 
-    res = rank([g for g in _cluster(hi_piv, tol) if g["price"] > live + 0.1 * atr])
-    sup = rank([g for g in _cluster(lo_piv, tol) if g["price"] < live - 0.1 * atr])
+    res = rank([g for g in _cluster(hi_piv, tol) if g["price"] > live + 0.15 * atr])
+    sup = rank([g for g in _cluster(lo_piv, tol) if g["price"] < live - 0.15 * atr])
 
     fib = None
     if hi_piv and lo_piv:
         start, end = sorted([hi_piv[-1], lo_piv[-1]], key=lambda p: p[0])
         if abs(start[1] - end[1]) >= 2 * atr:
-            fib = (start, end)  # (idx, price) pairs, start is the earlier pivot
+            fib = (start, end)
 
     return {"res": res[:3], "sup": sup[:3], "fib": fib}
 
@@ -409,7 +470,9 @@ async def scan_market(named: Optional[str], default_symbol: str, tf: str) -> lis
 
 
 def _lvl(groups: list[dict]) -> str:
-    return fmt_price(groups[0]["price"]) if groups else "n/a"
+    if not groups:
+        return "n/a"
+    return " / ".join(fmt_price(g["price"]) for g in groups[:2])
 
 
 def market_block(analyses: list[dict], tf: str) -> str:
@@ -417,7 +480,7 @@ def market_block(analyses: list[dict], tf: str) -> str:
         return "LIVE MARKET DATA: unavailable. Use web search for current price and levels."
     lines = [
         f"LIVE MARKET DATA (Binance USDT-M futures, {tf} candles, real indicators):",
-        "| Symbol | Price | 24h % | Trend | RSI14 | EMA20 | EMA50 | ATR14 | Support | Resistance |",
+        "| Symbol | Price | 24h % | Trend | RSI14 | EMA20 | EMA50 | ATR14 | Supports | Resistances |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for a in analyses:
@@ -475,12 +538,7 @@ def parse_extras(prompt: str) -> dict:
 
 
 def plan_overlays(intent: str, prompt: str) -> tuple[dict, int]:
-    """Returns (what to draw, how many S/R levels per side).
-    trade     -> nearest support/resistance + EMA 20/50
-    research  -> 2 levels per side + EMA 20/50
-    complex prompt ("detailed", "full analysis", long prompt) -> adds RSI (+ liquidity / fib)
-    chart     -> only what was asked (levels + EMA 20/50 if nothing specific)
-    Anything the user names explicitly is always included."""
+    """Returns (what to draw, how many S/R levels per side)."""
     ex = parse_extras(prompt)
     asked = any([ex["ema"], ex["sma"], ex["rsi"], ex["macd"], ex["bb"], ex["vwap"], ex["vol"],
                  ex["levels"], ex["liquidity"], ex["fib"]])
@@ -537,7 +595,6 @@ def build_chart(a: dict, tf: str, live: float, plan: dict, n_levels: int) -> dic
                                      f"Support {fmt_price(g['price'])}{touches}"))
 
     if plan["liquidity"]:
-        # repeated highs above price = buy-side liquidity, repeated lows below = sell-side
         for key, name in (("res", "Buy-side liquidity"), ("sup", "Sell-side liquidity")):
             pool = [g for g in st[key] if g["n"] >= 2]
             if pool:
@@ -706,7 +763,7 @@ async def stream_model(
 
 
 # --------------------------------------------------------------------------
-# Trade building (deterministic risk math)
+# Trade building (ATR + structure + timeframe + prompt R:R aware)
 # --------------------------------------------------------------------------
 
 async def extract_setup(report: str, analyses: list[dict], fallback_symbol: str) -> TradeSetup:
@@ -723,19 +780,61 @@ async def extract_setup(report: str, analyses: list[dict], fallback_symbol: str)
     return completion.choices[0].message.parsed
 
 
-def build_trade(setup: TradeSetup, live: float, tf: str, atr: Optional[float]) -> dict:
-    """Entry = live price. SL sanity-checked, TP forced to exact 1:3 R:R, leverage capped."""
+def build_trade(setup: TradeSetup, live: float, tf: str, chosen: Optional[dict], prefs: dict) -> dict:
+    """Entry = live price. SL snapped to ATR + structure bounds; TP honours structure & R:R."""
     is_buy = setup.side.strip().upper() != "SELL"
     side = "BUY" if is_buy else "SELL"
+    atr = (chosen or {}).get("atr")
+    st = structure(chosen, live) if chosen else {"sup": [], "res": []}
 
-    risk = (live - setup.stop_loss) if is_buy else (setup.stop_loss - live)
-    if risk <= 0 or risk / live < MIN_SL_PCT:
-        risk = 1.5 * atr if atr else live * DEFAULT_SL_PCT.get(tf, 0.01)
-    risk = min(risk, live * MAX_SL_PCT.get(tf, 0.03))
-    risk = max(risk, live * MIN_SL_PCT)
+    # Tight, realistic SL bounds for the timeframe & ATR
+    min_risk = max(live * MIN_SL_PCT, (0.7 * atr) if atr else 0.0)
+    pct_cap = live * MAX_SL_PCT.get(tf, 0.025)
+    atr_cap = (prefs["max_atr"] * atr) if atr else live * DEFAULT_SL_PCT.get(tf, 0.01)
+    max_risk = max(min_risk * 1.2, min(pct_cap, atr_cap))
+
+    # 1. Start from AI's SL if it's within realistic ATR bounds
+    ai_risk = (live - setup.stop_loss) if is_buy else (setup.stop_loss - live)
+    if min_risk <= ai_risk <= max_risk:
+        risk = ai_risk
+    else:
+        # 2. Otherwise snap just beyond nearest real support (BUY) / resistance (SELL) inside bounds
+        snapped = None
+        buf = 0.15 * atr if atr else live * 0.0005
+        for lv in (st["sup"] if is_buy else st["res"]):
+            cand = (live - (lv["price"] - buf)) if is_buy else ((lv["price"] + buf) - live)
+            if min_risk <= cand <= max_risk:
+                snapped = cand
+                break
+        if snapped is not None:
+            risk = snapped
+        else:
+            fallback = (1.3 * atr) if atr else live * DEFAULT_SL_PCT.get(tf, 0.008)
+            risk = max(min_risk, min(fallback, max_risk))
 
     sl = live - risk if is_buy else live + risk
-    tp = live + RISK_REWARD * risk if is_buy else live - RISK_REWARD * risk
+
+    # 3. Compute TP: honour explicit prompt R:R, else keep AI/structure TP if sensible, else target R:R
+    target_rr = prefs["target_rr"]
+    if prefs["explicit_rr"]:
+        reward = target_rr * risk
+    else:
+        ai_reward = (setup.take_profit - live) if is_buy else (live - setup.take_profit)
+        ai_rr = ai_reward / risk if risk > 0 else 0.0
+        min_rr, max_rr = max(1.2, target_rr * 0.65), min(3.5, target_rr * 1.4)
+        if min_rr <= ai_rr <= max_rr:
+            reward = ai_reward
+        else:
+            # Check if an opposing structure level sits cleanly in [min_rr * risk, max_rr * risk]
+            opp_reward = None
+            for lv in (st["res"] if is_buy else st["sup"]):
+                cand = (lv["price"] - live) if is_buy else (live - lv["price"])
+                if min_rr * risk <= cand <= max_rr * risk:
+                    opp_reward = cand
+                    break
+            reward = opp_reward if opp_reward is not None else target_rr * risk
+
+    tp = live + reward if is_buy else live - reward
 
     max_lev = max(1, int(0.8 / (risk / live)))  # liquidation stays beyond the stop
     leverage = max(1, min(125, int(setup.leverage), max_lev))
@@ -774,11 +873,10 @@ async def run_chat(
     # ---- price: no LLM ----------------------------------------------------
     if intent == "price":
         sym = named_symbol or default_symbol
-        if sym == default_symbol and current_price:
-            last, change = current_price, None
-        else:
-            t = await get_ticker(sym)
-            last, change = (t or {}).get("last"), (t or {}).get("percentage")
+        t = await get_ticker(sym)
+        last, change = (t or {}).get("last"), (t or {}).get("percentage")
+        if not last and sym == default_symbol and current_price:
+            last = current_price
         if last:
             text = f"**{sym}** is trading at **${fmt_price(float(last))}**"
             text += f" ({change:+.2f}% in 24h)." if change is not None else "."
@@ -795,10 +893,9 @@ async def run_chat(
         if not a:
             yield {"type": "token", "text": f"Sorry, I couldn't load chart data for {sym} right now."}
         else:
-            live = current_price if (sym == default_symbol and current_price) else a["last"]
             plan, n_levels = plan_overlays("chart", prompt)
             yield {"type": "token", "text": f"Added {describe_plan(plan, n_levels)} on **{sym}** ({tf})."}
-            yield {"type": "chart", "chart": build_chart(a, tf, float(live), plan, n_levels)}
+            yield {"type": "chart", "chart": build_chart(a, tf, float(a["last"]), plan, n_levels)}
         yield {"type": "done", "intent": "chart", "wants_to_trade": False, "trade_data": None}
         return
 
@@ -844,18 +941,24 @@ async def run_chat(
                 a_task.cancel()
 
         if a:
-            live = current_price if (sym == default_symbol and current_price) else a["last"]
             plan, n_levels = plan_overlays("research", prompt)
-            yield {"type": "chart", "chart": build_chart(a, tf, float(live), plan, n_levels)}
+            yield {"type": "chart", "chart": build_chart(a, tf, float(a["last"]), plan, n_levels)}
         yield {"type": "done", "intent": "research", "wants_to_trade": False, "trade_data": None}
         return
 
     # ---- trade agent ------------------------------------------------------
     yield {"type": "status", "stage": "scanning", "label": "Scanning the market"}
     analyses = await scan_market(named_symbol, default_symbol, tf)
+    prefs = parse_trade_prefs(prompt, tf)
 
     yield {"type": "status", "stage": "searching", "label": "Researching"}
-    instructions = AGENT_SYSTEM.format(tf=tf, market_block=market_block(analyses, tf))
+    instructions = AGENT_SYSTEM.format(
+        tf=tf,
+        style_note=prefs["style"],
+        target_rr=prefs["target_rr"],
+        max_atr=prefs["max_atr"],
+        market_block=market_block(analyses, tf),
+    )
 
     report_parts: list[str] = []
     analysing_sent = False
@@ -888,21 +991,17 @@ async def run_chat(
                 symbol = next(iter(by_symbol))
             setup.symbol = symbol
 
-            if symbol == default_symbol and current_price:
-                live = current_price
-            else:
-                t = await get_ticker(symbol)
-                live = (t or {}).get("last") or (by_symbol.get(symbol) or {}).get("last")
+            t = await get_ticker(symbol)
+            chosen = by_symbol.get(symbol)
+            live = (t or {}).get("last") or (chosen or {}).get("last") or (
+                current_price if symbol == default_symbol else None
+            )
 
             if live:
-                chosen = by_symbol.get(symbol)
-                atr = (chosen or {}).get("atr")
-                trade_data = build_trade(setup, float(live), tf, atr)
-
-                # key levels + a couple of indicators for the chosen coin (the long/short box
-                # itself is drawn from trade_data by the frontend)
                 if chosen is None:
                     chosen = await analyse_symbol(symbol, tf)
+                trade_data = build_trade(setup, float(live), tf, chosen, prefs)
+
                 if chosen:
                     plan, n_levels = plan_overlays("trade", prompt)
                     yield {"type": "chart", "chart": build_chart(chosen, tf, float(live), plan, n_levels)}
