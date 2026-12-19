@@ -54,14 +54,15 @@ QUESTION_RE = re.compile(r"\b(what|who|explain|about|tell me)\b", re.IGNORECASE)
 
 # chart-related prompt detection
 ANALYSIS_RE = re.compile(
-    r"\b(analy[sz]e|analysis|outlook|technicals?|levels?|support|resistance|chart|prediction|forecast|trend)\b",
+    r"\b(analy[sz]e|an[ae]ly[sz]?[ei]s|outlook|technicals?|levels?|support|resistance|chart|prediction|forecast|trend|bullish|bearish|bias|structure|setup|indicators?|price\s*action)\b",
     re.IGNORECASE,
 )
 COMPLEX_RE = re.compile(
     r"\b(detailed|in[- ]?depth|deep|full|thorough|complete|comprehensive|advanced)\b", re.IGNORECASE
 )
 CHART_VERB_RE = re.compile(
-    r"\b(show|add|draw|plot|put|display|mark|overlay|apply|enable)\b", re.IGNORECASE
+    r"\b(show|add|draw|plot|put|display|mark|overlay|apply|enable|set\s*up|setup|turn\s+on)\b",
+    re.IGNORECASE,
 )
 EXTRA_RE = re.compile(
     r"\b(rsi|macd|ema|sma|bollinger|bb|vwap|volume|support|resistance|levels?|fib(?:onacci)?|liquidity)\b",
@@ -635,6 +636,11 @@ async def route(prompt: str, history: list[dict]) -> tuple[str, Optional[str]]:
         return "chart", await valid_symbol(raw)
 
     intent, raw = await classify(prompt, history)
+    if intent == "chat":
+        if CHART_VERB_RE.search(prompt) and EXTRA_RE.search(prompt):
+            intent = "chart"
+        elif ANALYSIS_RE.search(prompt) or EXTRA_RE.search(prompt):
+            intent = "research"
     return intent, await valid_symbol(raw)
 
 
@@ -818,7 +824,7 @@ async def run_chat(
             t = await get_ticker(named_symbol)
             pp = f", live price of {named_symbol} is {t['last']}" if t and t.get("last") else ""
 
-        wants_chart = bool(named_symbol) or bool(ANALYSIS_RE.search(prompt))
+        wants_chart = bool(named_symbol) or bool(ANALYSIS_RE.search(prompt)) or bool(EXTRA_RE.search(prompt))
         a_task = asyncio.create_task(analyse_symbol(sym, tf)) if wants_chart else None
         try:
             a = await a_task if a_task else None
