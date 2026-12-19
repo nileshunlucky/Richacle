@@ -2245,9 +2245,9 @@ const maColor = (n: number) => MA_COLORS[n] ?? MA_FALLBACK[n % MA_FALLBACK.lengt
 const FLAG_ROWS: { id: FlagId; label: string; group: "Overlays" | "Panels"; color: string }[] = [
   { id: "bb", label: "Bollinger Bands 20, 2", group: "Overlays", color: "#00B8D4" },
   { id: "vwap", label: "VWAP (daily)", group: "Overlays", color: "#FF9100" },
-  { id: "vol", label: "Volume", group: "Panels" },
-  { id: "rsi", label: "RSI 14", group: "Panels" },
-  { id: "macd", label: "MACD 12, 26, 9", group: "Panels" },
+  { id: "vol", label: "Volume", group: "Panels", color: "#00E676" },
+  { id: "rsi", label: "RSI 14", group: "Panels", color: "#B388FF" },
+  { id: "macd", label: "MACD 12, 26, 9", group: "Panels", color: "#2962FF" },
 ];
 
 type Num = number | null;
