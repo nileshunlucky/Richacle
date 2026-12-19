@@ -19,7 +19,12 @@ MODEL_SCALP = os.getenv("OPENAI_MODEL_SCALP", "gpt-4o-mini")
 SCALP_COST = 1   # credits per signal
 RR = 2.0         # TP = 2x the stop distance
 TIMEFRAMES = {"1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"}
+TF_SECS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
 MIN_SL_PCT, MAX_SL_PCT = 0.0015, 0.012   # tight scalp stop limits (% of price)
+FUTURE_BARS = 30
+
+# chart colors (match the frontend toolbar palette)
+GREEN, RED, ORANGE, BLUE = "#00E676", "#FF1744", "#FF9100", "#2962FF"
 
 public = ccxt.binance({"enableRateLimit": True, "options": {"defaultType": "future"}})
 
@@ -34,17 +39,18 @@ class Signal(BaseModel):
     side: Literal["BUY", "SELL"]
     stop_loss: float
     confidence: int
-    reason: str      # 1-2 crisp sentences: setup + why SL is placed there
-    basis: str       # under 6 words (e.g. "VWAP reclaim + EMA9/21")
+    reason: str      # 1-2 crisp sentences: setup + key level + SL placement
+    basis: str       # under 6 words (e.g. "EMA 9/21 + support bounce")
+    use_vwap: bool   # true only if VWAP is a key part of the setup
 
 
 SYSTEM = (
     "You are a fast, disciplined crypto futures scalper. From the live price action, VWAP, "
-    "EMAs, volume, orderbook pressure, and nearby swing highs/lows, pick BUY or SELL. "
-    "stop_loss is a price: just beyond the nearest micro swing low (for BUY) or swing high "
-    "(for SELL), roughly 0.8-1.5x ATR away. confidence is 0-100 (lower it in flat/choppy markets). "
-    "reason must be 1 to 2 short, direct sentences explaining the price/VWAP/EMA edge and stop "
-    "placement—no fluff. basis must be under 6 words."
+    "EMA 9/21/50, volume, orderbook pressure, and the listed support/resistance, pick BUY or SELL. "
+    "stop_loss is a price: just beyond the listed support (for BUY) or resistance (for SELL), "
+    "roughly 0.8-1.5x ATR away. confidence is 0-100 (lower it in flat/choppy markets). "
+    "reason must be 1 to 2 short, direct sentences referencing the setup and level—no fluff. "
+    "basis must be under 6 words. Set use_vwap=true only if VWAP directly supports your entry."
 )
 
 
@@ -86,15 +92,6 @@ def daily_vwap(h: list[float], l: list[float], c: list[float], v: list[float], t
     return pv / vv if vv > 0 else c[-1]
 
 
-def micro_pivots(vals: list[float], k: int = 2, high: bool = True) -> list[float]:
-    out = []
-    for i in range(k, len(vals) - k):
-        win = vals[i - k : i + k + 1]
-        if vals[i] == (max(win) if high else min(win)):
-            out.append(vals[i])
-    return out
-
-
 async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
     ohlcv_task = asyncio.wait_for(public.fetch_ohlcv(f"{sym}:USDT", tf, limit=100), timeout=6)
     ob_task = asyncio.wait_for(public.fetch_order_book(f"{sym}:USDT", limit=10), timeout=3)
@@ -124,6 +121,7 @@ async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
             ob_bid_pct = round(100 * bids / (bids + asks), 1)
 
     data = {
+        "t": t,
         "h": h,
         "l": l,
         "last": c[-1],
@@ -139,28 +137,90 @@ async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
     return data, ob_bid_pct
 
 
-def nearest_swings(ind: dict, live: float) -> tuple[Optional[float], Optional[float]]:
-    """Nearest swing high above price and swing low below price (used only for SL placement)."""
-    a = ind["atr"]
-    highs = [p for p in micro_pivots(ind["h"][-50:], k=2, high=True) if p > live + 0.15 * a]
-    lows = [p for p in micro_pivots(ind["l"][-50:], k=2, high=False) if p < live - 0.15 * a]
-    near_res = min(highs, key=lambda p: p - live) if highs else None
-    near_sup = min(lows, key=lambda p: live - p) if lows else None
-    return near_res, near_sup
+# ------------------------------ market structure ------------------------------
+
+def pivots(vals: list[float], k: int = 2, high: bool = True) -> list[tuple[int, float]]:
+    out = []
+    for i in range(k, len(vals) - k):
+        win = vals[i - k : i + k + 1]
+        if vals[i] == (max(win) if high else min(win)):
+            out.append((i, vals[i]))
+    return out
 
 
-def pick_stop_risk(
-    is_buy: bool,
-    live: float,
-    ai_sl: float,
-    a: float,
-    near_res: Optional[float],
-    near_sup: Optional[float],
-) -> float:
+def cluster(points: list[tuple[int, float]], tol: float) -> list[dict]:
+    groups: list[dict] = []
+    for idx, price in sorted(points, key=lambda p: p[1]):
+        if groups and abs(price - groups[-1]["price"]) <= tol:
+            g = groups[-1]
+            g["n"] += 1
+            g["price"] = (g["price"] * (g["n"] - 1) + price) / g["n"]
+            g["first"], g["last"] = min(g["first"], idx), max(g["last"], idx)
+        else:
+            groups.append({"price": price, "n": 1, "first": idx, "last": idx})
+    return groups
+
+
+def structure(ind: dict, live: float) -> dict:
+    h, l, a = ind["h"], ind["l"], ind["atr"]
+    tol = 0.35 * a
+    hi_piv = pivots(h, k=2, high=True)
+    lo_piv = pivots(l, k=2, high=False)
+
+    res_list = sorted(
+        [g for g in cluster(hi_piv, tol) if g["price"] > live + 0.15 * a],
+        key=lambda g: (g["price"] - live) / (1 + 0.4 * (g["n"] - 1)),
+    )
+    sup_list = sorted(
+        [g for g in cluster(lo_piv, tol) if g["price"] < live - 0.15 * a],
+        key=lambda g: (live - g["price"]) / (1 + 0.4 * (g["n"] - 1)),
+    )
+
+    # Fallback to 30-bar high/low if no pivot exists beyond price
+    res = res_list[0] if res_list else None
+    if res is None:
+        hi30 = max(h[-30:])
+        if hi30 > live + 0.15 * a:
+            res = {"price": hi30, "n": 1, "first": len(h) - 30 + h[-30:].index(hi30)}
+
+    sup = sup_list[0] if sup_list else None
+    if sup is None:
+        lo30 = min(l[-30:])
+        if lo30 < live - 0.15 * a:
+            sup = {"price": lo30, "n": 1, "first": len(l) - 30 + l[-30:].index(lo30)}
+
+    # Multi-touch liquidity pools (used for 1 clean liquidity box)
+    liq_buy = next((g for g in res_list if g["n"] >= 2), None)
+    liq_sell = next((g for g in sup_list if g["n"] >= 2), None)
+
+    # Clean swing trendline (rising lows for BUY, falling highs for SELL)
+    bull_trend = None
+    if len(lo_piv) >= 2:
+        (i0, p0), (i1, p1) = lo_piv[-2], lo_piv[-1]
+        if i1 - i0 >= 4 and p1 > p0 and p1 < live:
+            bull_trend = ((i0, p0), (i1, p1))
+
+    bear_trend = None
+    if len(hi_piv) >= 2:
+        (i0, p0), (i1, p1) = hi_piv[-2], hi_piv[-1]
+        if i1 - i0 >= 4 and p1 < p0 and p1 > live:
+            bear_trend = ((i0, p0), (i1, p1))
+
+    return {
+        "res": res,
+        "sup": sup,
+        "liq_buy": liq_buy,
+        "liq_sell": liq_sell,
+        "bull_trend": bull_trend,
+        "bear_trend": bear_trend,
+    }
+
+
+def pick_stop_risk(is_buy: bool, live: float, ai_sl: float, a: float, st: dict) -> float:
     lo, hi = live * MIN_SL_PCT, live * MAX_SL_PCT
-    swing = near_sup if is_buy else near_res
-    if swing is not None:
-        swing_risk = (live - (swing - 0.1 * a)) if is_buy else ((swing + 0.1 * a) - live)
+    lv = st["sup"] if is_buy else st["res"]
+    if lv is not None:
+        swing_risk = (live - (lv["price"] - 0.12 * a)) if is_buy else ((lv["price"] + 0.12 * a) - live)
         if lo <= swing_risk <= hi:
             return swing_risk
 
@@ -170,13 +230,71 @@ def pick_stop_risk(
     return max(lo, min(risk, hi))
 
 
-def clean_chart() -> dict:
-    """Clears extra overlays/indicators so only the Long/Short position box is shown."""
+# ------------------------------ chart payload ------------------------------
+
+def drawing(id_: str, type_: str, pts: list[tuple[int, float]], color: str, text: Optional[str] = None, width: int = 1) -> dict:
+    d = {
+        "id": f"ai-{id_}",
+        "type": type_,
+        "pts": [{"t": int(t), "p": rp(p)} for t, p in pts],
+        "color": color,
+        "width": width,
+        "source": "ai",
+    }
+    if text:
+        d["text"] = text
+    return d
+
+
+def build_chart(ind: dict, tf: str, st: dict, is_buy: bool, use_vwap: bool) -> dict:
+    t, a = ind["t"], ind["atr"]
+    last_t = t[-1]
+    end_t = last_t + TF_SECS[tf] * FUTURE_BARS
+    drawings: list[dict] = []
+
+    # 1 Resistance + 1 Support line
+    if st["res"]:
+        p = st["res"]["price"]
+        drawings.append(drawing("res0", "hline", [(last_t, p)], RED, f"Resistance {rp(p)}"))
+    if st["sup"]:
+        p = st["sup"]["price"]
+        drawings.append(drawing("sup0", "hline", [(last_t, p)], GREEN, f"Support {rp(p)}"))
+
+    # 1 Liquidity zone (in the target direction if available, else the opposite pool)
+    liq = (st["liq_buy"] or st["liq_sell"]) if is_buy else (st["liq_sell"] or st["liq_buy"])
+    if liq:
+        band = 0.15 * a
+        name = "Buy-side liquidity" if liq is st["liq_buy"] else "Sell-side liquidity"
+        drawings.append(
+            drawing(
+                "liq0",
+                "liquidity",
+                [(t[liq["first"]], liq["price"] + band), (end_t, liq["price"] - band)],
+                ORANGE,
+                name,
+                2,
+            )
+        )
+
+    # 1 Trendline from toolbar (if structure forms a clean slope)
+    trend = st["bull_trend"] if is_buy else st["bear_trend"]
+    if trend:
+        (i0, p0), (i1, p1) = trend
+        drawings.append(drawing("trend0", "trend", [(t[i0], p0), (t[i1], p1)], BLUE, None, 2))
+
     return {
         "version": 1,
         "replace_source": "ai",
-        "indicators": {"ema": [], "sma": [], "rsi": False, "macd": False, "bb": False, "vwap": False, "vol": False},
-        "drawings": [],
+        "indicators": {
+            "ema": [9, 21],
+            "sma": [],
+            "rsi": False,
+            "macd": False,
+            "bb": False,
+            "vwap": bool(use_vwap),
+            "vol": False,
+        },
+        "drawings": drawings,
     }
 
 
@@ -211,7 +329,9 @@ async def scalp(
         except ValueError:
             live = ind["last"]
 
-        near_res, near_sup = nearest_swings(ind, live)
+        st = structure(ind, live)
+        res_txt = f"{rp(st['res']['price'])} (x{st['res']['n']})" if st["res"] else "none"
+        sup_txt = f"{rp(st['sup']['price'])} (x{st['sup']['n']})" if st["sup"] else "none"
         ob_txt = f"{ob_bid_pct}% bids" if ob_bid_pct is not None else "n/a"
 
         prompt = (
@@ -220,15 +340,14 @@ async def scalp(
             f"EMA9 {rp(ind['ema9'])} | EMA21 {rp(ind['ema21'])} | EMA50 {rp(ind['ema50'])} | "
             f"trend {ind['trend']} | 3-bar momentum {ind['momentum']} | relVol {ind['rel_vol']}x | "
             f"orderbook {ob_txt} | ATR14 {rp(ind['atr'])} | "
-            f"swing high {rp(near_res) if near_res else 'n/a'} | "
-            f"swing low {rp(near_sup) if near_sup else 'n/a'}"
+            f"resistance: {res_txt} | support: {sup_txt}"
         )
 
         r = await asyncio.wait_for(
             openai_client.beta.chat.completions.parse(
                 model=MODEL_SCALP,
                 temperature=0,
-                max_tokens=140,
+                max_tokens=150,
                 messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
                 response_format=Signal,
             ),
@@ -237,7 +356,7 @@ async def scalp(
         s = r.choices[0].message.parsed
         is_buy = s.side == "BUY"
 
-        risk = pick_stop_risk(is_buy, live, s.stop_loss, ind["atr"], near_res, near_sup)
+        risk = pick_stop_risk(is_buy, live, s.stop_loss, ind["atr"], st)
         sl = live - risk if is_buy else live + risk
         tp = live + RR * risk if is_buy else live - RR * risk
 
@@ -252,7 +371,7 @@ async def scalp(
                 "confidence": max(0, min(100, s.confidence)),
                 "reason": s.reason.strip(),
                 "basis": s.basis.strip(),
-                "chart": clean_chart(),
+                "chart": build_chart(ind, tf, st, is_buy, s.use_vwap),
             },
         }
     except Exception as e:
