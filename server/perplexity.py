@@ -28,7 +28,7 @@ MODEL_AGENT = os.getenv("OPENAI_MODEL_AGENT", "gpt-4o-mini")
 WEB_SEARCH_TOOL = {"type": "web_search"}
 
 # Credits per request type
-CREDIT_COST = {"chat": 1, "price": 1, "research": 25, "trade": 50}
+CREDIT_COST = {"chat": 1, "price": 1, "chart": 1, "research": 25, "trade": 50}
 
 # Hard caps on web searches per request (this is what protects your Rs 100 limit)
 MAX_SEARCHES = {"research": 2, "trade": 3}
@@ -52,6 +52,22 @@ AGENT_CMD_RE = re.compile(
 )
 QUESTION_RE = re.compile(r"\b(what|who|explain|about|tell me)\b", re.IGNORECASE)
 
+# chart-related prompt detection
+ANALYSIS_RE = re.compile(
+    r"\b(analy[sz]e|analysis|outlook|technicals?|levels?|support|resistance|chart|prediction|forecast|trend)\b",
+    re.IGNORECASE,
+)
+COMPLEX_RE = re.compile(
+    r"\b(detailed|in[- ]?depth|deep|full|thorough|complete|comprehensive|advanced)\b", re.IGNORECASE
+)
+CHART_VERB_RE = re.compile(
+    r"\b(show|add|draw|plot|put|display|mark|overlay|apply|enable)\b", re.IGNORECASE
+)
+EXTRA_RE = re.compile(
+    r"\b(rsi|macd|ema|sma|bollinger|bb|vwap|volume|support|resistance|levels?|fib(?:onacci)?|liquidity)\b",
+    re.IGNORECASE,
+)
+
 STABLE_BASES = {"USDC", "BUSD", "FDUSD", "TUSD", "USDP", "DAI"}
 SCAN_SIZE = 8
 MAX_PROMPT_CHARS = 500
@@ -63,6 +79,12 @@ DEFAULT_SL_PCT = {"1m": 0.003, "5m": 0.005, "15m": 0.008, "1h": 0.015, "4h": 0.0
 MAX_SL_PCT = {"1m": 0.008, "5m": 0.012, "15m": 0.02, "1h": 0.04, "4h": 0.07, "1d": 0.12}
 MIN_SL_PCT = 0.001
 RISK_REWARD = 3.0
+
+TF_SECS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400}
+FUTURE_BARS = 30  # how far right zones extend
+
+# chart colors (match the frontend palette)
+GREEN, RED, ORANGE, GOLD = "#00E676", "#FF1744", "#FF9100", "#FFB300"
 
 
 # --------------------------------------------------------------------------
@@ -110,6 +132,7 @@ RESEARCH_SYSTEM = (
     + "You are a real-time crypto research assistant. Use web search to get "
     "current, reliable information (news, X/Reddit sentiment, on-chain/market data).\n"
     "The user is viewing {symbol} on the {tf} timeframe{price_part}.\n"
+    "{levels_block}"
     "Structure: start with a 1-2 sentence direct answer, then the key findings as bullets. "
     "If the question is about a specific coin or market, end with a short "
     "**Research summary** (3-4 sentences: trend, key levels, catalysts, risks). "
@@ -125,7 +148,10 @@ AGENT_SYSTEM = (
     "{market_block}\n"
     "Process: (1) scan the market data above and pick the single best setup, "
     "(2) research the coin with web search, (3) technical analysis using the indicators "
-    "provided, (4) risk management, (5) verdict.\n\n"
+    "provided, (4) risk management, (5) verdict.\n"
+    "Use the real support and resistance levels from the table. Put the stop-loss just beyond "
+    "the nearest support (BUY) or resistance (SELL) when that distance is sensible for the "
+    "timeframe.\n\n"
     "Write the report in exactly this Markdown structure:\n"
     "## Setup: <SYMBOL> — <BUY or SELL>\n"
     "> one-sentence thesis\n\n"
@@ -250,6 +276,53 @@ def _atr(highs: list[float], lows: list[float], closes: list[float], period: int
     return a
 
 
+# ---- market structure: real support / resistance from swing pivots ----
+
+def _pivots(vals: list[float], k: int = 3, high: bool = True) -> list[tuple[int, float]]:
+    """Fractal pivots: (index, price) where the bar is the extreme of its +-k neighbours."""
+    out = []
+    for i in range(k, len(vals) - k):
+        window = vals[i - k:i + k + 1]
+        if vals[i] == (max(window) if high else min(window)):
+            out.append((i, vals[i]))
+    return out
+
+
+def _cluster(points: list[tuple[int, float]], tol: float) -> list[dict]:
+    """Group pivots within tol. Repeated touches = a real level."""
+    groups: list[dict] = []
+    for idx, price in sorted(points, key=lambda p: p[1]):
+        if groups and abs(price - groups[-1]["price"]) <= tol:
+            g = groups[-1]
+            g["n"] += 1
+            g["price"] = (g["price"] * (g["n"] - 1) + price) / g["n"]
+            g["first"], g["last"] = min(g["first"], idx), max(g["last"], idx)
+        else:
+            groups.append({"price": price, "n": 1, "first": idx, "last": idx})
+    return groups
+
+
+def structure(a: dict, live: float) -> dict:
+    """Nearest strong supports / resistances (multi-touch levels rank higher) and the last swing leg."""
+    h, l, atr = a["h"], a["l"], a["atr"]
+    tol = 0.35 * atr
+    hi_piv, lo_piv = _pivots(h, high=True), _pivots(l, high=False)
+
+    def rank(groups: list[dict]) -> list[dict]:
+        return sorted(groups, key=lambda g: abs(g["price"] - live) / (1 + 0.5 * (g["n"] - 1)))
+
+    res = rank([g for g in _cluster(hi_piv, tol) if g["price"] > live + 0.1 * atr])
+    sup = rank([g for g in _cluster(lo_piv, tol) if g["price"] < live - 0.1 * atr])
+
+    fib = None
+    if hi_piv and lo_piv:
+        start, end = sorted([hi_piv[-1], lo_piv[-1]], key=lambda p: p[0])
+        if abs(start[1] - end[1]) >= 2 * atr:
+            fib = (start, end)  # (idx, price) pairs, start is the earlier pivot
+
+    return {"res": res[:3], "sup": sup[:3], "fib": fib}
+
+
 async def get_ticker(symbol: str) -> Optional[dict]:
     try:
         return await asyncio.wait_for(exchange.fetch_ticker(symbol), timeout=8)
@@ -267,13 +340,14 @@ async def analyse_symbol(symbol: str, tf: str) -> Optional[dict]:
     if len(rows) < 60:
         return None
 
+    times = [int(r[0] // 1000) for r in rows]
     highs = [r[2] for r in rows]
     lows = [r[3] for r in rows]
     closes = [r[4] for r in rows]
     last = closes[-1]
     e20, e50 = _ema(closes, 20), _ema(closes, 50)
     trend = "bullish" if last > e20 > e50 else "bearish" if last < e20 < e50 else "mixed"
-    return {
+    a = {
         "symbol": symbol,
         "last": last,
         "trend": trend,
@@ -284,7 +358,12 @@ async def analyse_symbol(symbol: str, tf: str) -> Optional[dict]:
         "high50": max(highs[-50:]),
         "low50": min(lows[-50:]),
         "change24h": None,
+        "t": times,
+        "h": highs,
+        "l": lows,
     }
+    a["st"] = structure(a, last)
+    return a
 
 
 async def top_symbols(n: int) -> dict[str, float]:
@@ -328,12 +407,16 @@ async def scan_market(named: Optional[str], default_symbol: str, tf: str) -> lis
     return out
 
 
+def _lvl(groups: list[dict]) -> str:
+    return fmt_price(groups[0]["price"]) if groups else "n/a"
+
+
 def market_block(analyses: list[dict], tf: str) -> str:
     if not analyses:
         return "LIVE MARKET DATA: unavailable. Use web search for current price and levels."
     lines = [
         f"LIVE MARKET DATA (Binance USDT-M futures, {tf} candles, real indicators):",
-        "| Symbol | Price | 24h % | Trend | RSI14 | EMA20 | EMA50 | ATR14 | 50-bar High | 50-bar Low |",
+        "| Symbol | Price | 24h % | Trend | RSI14 | EMA20 | EMA50 | ATR14 | Support | Resistance |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for a in analyses:
@@ -341,9 +424,159 @@ def market_block(analyses: list[dict], tf: str) -> str:
         lines.append(
             f"| {a['symbol']} | {fmt_price(a['last'])} | {ch} | {a['trend']} | {a['rsi']:.1f} | "
             f"{fmt_price(a['ema20'])} | {fmt_price(a['ema50'])} | {fmt_price(a['atr'])} | "
-            f"{fmt_price(a['high50'])} | {fmt_price(a['low50'])} |"
+            f"{_lvl(a['st']['sup'])} | {_lvl(a['st']['res'])} |"
         )
     return "\n".join(lines)
+
+
+def levels_block(a: Optional[dict]) -> str:
+    if not a:
+        return ""
+    return (
+        f"Real levels ({a['symbol']}): trend {a['trend']}, RSI14 {a['rsi']:.1f}, "
+        f"EMA20 {fmt_price(a['ema20'])}, EMA50 {fmt_price(a['ema50'])}, "
+        f"support {_lvl(a['st']['sup'])}, resistance {_lvl(a['st']['res'])}.\n"
+    )
+
+
+# --------------------------------------------------------------------------
+# Chart payload (what the frontend draws). Small by default, grows with the prompt.
+# pts are {t: unix seconds, p: price}; ids start with "ai-" and source is "ai" so the
+# frontend can replace them as a group on every new answer.
+# --------------------------------------------------------------------------
+
+def parse_extras(prompt: str) -> dict:
+    """What the user explicitly asked to see."""
+    p = prompt.lower()
+    ex = {"ema": [], "sma": [], "rsi": False, "macd": False, "bb": False,
+          "vwap": False, "vol": False, "levels": False, "liquidity": False, "fib": False}
+
+    def periods(kind: str, default: list[int]) -> list[int]:
+        nums: list[int] = []
+        for m in re.finditer(rf"\b{kind}[\s:\-]*((?:\d{{1,3}}[\s,/&]*)*)", p):
+            nums += [int(n) for n in re.findall(r"\d{1,3}", m.group(1))]
+        nums = sorted({n for n in nums if 2 <= n <= 400})[:3]
+        return nums or default
+
+    if re.search(r"\bema", p):
+        ex["ema"] = periods("ema", [20, 50])
+    if re.search(r"\bsma\b|moving average", p):
+        ex["sma"] = periods("sma", [20])
+    ex["rsi"] = bool(re.search(r"\brsi\b", p))
+    ex["macd"] = bool(re.search(r"\bmacd\b", p))
+    ex["bb"] = bool(re.search(r"\bbollinger|\bbb\b", p))
+    ex["vwap"] = bool(re.search(r"\bvwap\b", p))
+    ex["vol"] = bool(re.search(r"\bvolume\b", p))
+    ex["levels"] = bool(re.search(r"\bsupport|\bresistance|\blevels?\b|\bs/r\b", p))
+    ex["liquidity"] = bool(re.search(r"\bliquidity\b", p))
+    ex["fib"] = bool(re.search(r"\bfib", p))
+    return ex
+
+
+def plan_overlays(intent: str, prompt: str) -> tuple[dict, int]:
+    """Returns (what to draw, how many S/R levels per side).
+    trade     -> nearest support/resistance + EMA 20/50
+    research  -> 2 levels per side + EMA 20/50
+    complex prompt ("detailed", "full analysis", long prompt) -> adds RSI (+ liquidity / fib)
+    chart     -> only what was asked (levels + EMA 20/50 if nothing specific)
+    Anything the user names explicitly is always included."""
+    ex = parse_extras(prompt)
+    asked = any([ex["ema"], ex["sma"], ex["rsi"], ex["macd"], ex["bb"], ex["vwap"], ex["vol"],
+                 ex["levels"], ex["liquidity"], ex["fib"]])
+    complex_ = bool(COMPLEX_RE.search(prompt)) or len(prompt) > 160
+
+    if intent in ("trade", "research"):
+        ex["levels"] = True
+        if not ex["ema"]:
+            ex["ema"] = [20, 50]
+        if complex_:
+            ex["rsi"] = True
+            if intent == "trade":
+                ex["liquidity"] = True
+            else:
+                ex["fib"] = True
+    elif intent == "chart" and not asked:
+        ex["levels"] = True
+        ex["ema"] = [20, 50]
+
+    n_levels = 2 if (intent == "research" or complex_ or parse_extras(prompt)["levels"]) else 1
+    return ex, n_levels
+
+
+def _drawing(id_: str, type_: str, pts: list[tuple[int, float]], color: str, text: Optional[str] = None, width: int = 1) -> dict:
+    d = {
+        "id": f"ai-{id_}",
+        "type": type_,
+        "pts": [{"t": int(t), "p": round_price(p)} for t, p in pts],
+        "color": color,
+        "width": width,
+        "source": "ai",
+    }
+    if text:
+        d["text"] = text
+    return d
+
+
+def build_chart(a: dict, tf: str, live: float, plan: dict, n_levels: int) -> dict:
+    st = structure(a, live)
+    t = a["t"]
+    last_t = t[-1]
+    end_t = last_t + TF_SECS.get(tf, 900) * FUTURE_BARS
+    band = 0.15 * a["atr"]
+    drawings: list[dict] = []
+
+    if plan["levels"]:
+        for i, g in enumerate(st["res"][:n_levels]):
+            touches = f" ({g['n']} touches)" if g["n"] >= 2 else ""
+            drawings.append(_drawing(f"res{i}", "hline", [(last_t, g["price"])], RED,
+                                     f"Resistance {fmt_price(g['price'])}{touches}"))
+        for i, g in enumerate(st["sup"][:n_levels]):
+            touches = f" ({g['n']} touches)" if g["n"] >= 2 else ""
+            drawings.append(_drawing(f"sup{i}", "hline", [(last_t, g["price"])], GREEN,
+                                     f"Support {fmt_price(g['price'])}{touches}"))
+
+    if plan["liquidity"]:
+        # repeated highs above price = buy-side liquidity, repeated lows below = sell-side
+        for key, name in (("res", "Buy-side liquidity"), ("sup", "Sell-side liquidity")):
+            pool = [g for g in st[key] if g["n"] >= 2]
+            if pool:
+                g = pool[0]
+                drawings.append(_drawing(f"liq-{key}", "liquidity",
+                                         [(t[g["first"]], g["price"] + band), (end_t, g["price"] - band)],
+                                         ORANGE, name, 2))
+
+    if plan["fib"] and st["fib"]:
+        (i0, p0), (i1, p1) = st["fib"]
+        drawings.append(_drawing("fib", "fib", [(t[i0], p0), (t[i1], p1)], GOLD, "Fib retracement"))
+
+    return {
+        "version": 1,
+        "symbol": a["symbol"],
+        "replace_source": "ai",
+        "indicators": {
+            "ema": plan["ema"], "sma": plan["sma"], "rsi": plan["rsi"], "macd": plan["macd"],
+            "bb": plan["bb"], "vwap": plan["vwap"], "vol": plan["vol"],
+        },
+        "drawings": drawings,
+    }
+
+
+def describe_plan(plan: dict, n_levels: int) -> str:
+    parts = []
+    if plan["levels"]:
+        parts.append("support and resistance levels")
+    if plan["ema"]:
+        parts.append("EMA " + "/".join(map(str, plan["ema"])))
+    if plan["sma"]:
+        parts.append("SMA " + "/".join(map(str, plan["sma"])))
+    for key, name in (("rsi", "RSI"), ("macd", "MACD"), ("bb", "Bollinger Bands"), ("vwap", "VWAP"), ("vol", "volume")):
+        if plan[key]:
+            parts.append(name)
+    if plan["liquidity"]:
+        parts.append("liquidity zones")
+    if plan["fib"]:
+        parts.append("a fib retracement")
+    return ", ".join(parts) if parts else "the key levels"
 
 
 # --------------------------------------------------------------------------
@@ -395,6 +628,12 @@ async def route(prompt: str, history: list[dict]) -> tuple[str, Optional[str]]:
             _, raw = await classify(prompt, history)
             named = await valid_symbol(raw)
         return "trade", named
+
+    # "show me RSI and EMA 20", "add support and resistance": cheap chart-only request
+    if CHART_VERB_RE.search(prompt) and EXTRA_RE.search(prompt) and not QUESTION_RE.search(prompt):
+        _, raw = await classify(prompt, history)
+        return "chart", await valid_symbol(raw)
+
     intent, raw = await classify(prompt, history)
     return intent, await valid_symbol(raw)
 
@@ -543,6 +782,20 @@ async def run_chat(
         yield {"type": "done", "intent": "price", "wants_to_trade": False, "trade_data": None}
         return
 
+    # ---- chart: "show RSI / EMA / levels", no LLM text ---------------------
+    if intent == "chart":
+        sym = named_symbol or default_symbol
+        a = await analyse_symbol(sym, tf)
+        if not a:
+            yield {"type": "token", "text": f"Sorry, I couldn't load chart data for {sym} right now."}
+        else:
+            live = current_price if (sym == default_symbol and current_price) else a["last"]
+            plan, n_levels = plan_overlays("chart", prompt)
+            yield {"type": "token", "text": f"Added {describe_plan(plan, n_levels)} on **{sym}** ({tf})."}
+            yield {"type": "chart", "chart": build_chart(a, tf, float(live), plan, n_levels)}
+        yield {"type": "done", "intent": "chart", "wants_to_trade": False, "trade_data": None}
+        return
+
     # ---- chat: cheap model, no search -------------------------------------
     if intent == "chat":
         async for ev in stream_model(
@@ -556,7 +809,7 @@ async def run_chat(
         yield {"type": "done", "intent": "chat", "wants_to_trade": False, "trade_data": None}
         return
 
-    # ---- research: web search ---------------------------------------------
+    # ---- research: web search (+ chart when it is about a coin / analysis) --
     if intent == "research":
         yield {"type": "status", "stage": "searching", "label": "Researching"}
         sym = named_symbol or default_symbol
@@ -564,15 +817,30 @@ async def run_chat(
         if named_symbol and named_symbol != default_symbol:
             t = await get_ticker(named_symbol)
             pp = f", live price of {named_symbol} is {t['last']}" if t and t.get("last") else ""
-        async for ev in stream_model(
-            model=MODEL_SEARCH,
-            instructions=RESEARCH_SYSTEM.format(symbol=sym, tf=tf, price_part=pp),
-            messages=messages,
-            web_search=True,
-            max_tokens=1200,
-            max_searches=MAX_SEARCHES["research"],
-        ):
-            yield ev
+
+        wants_chart = bool(named_symbol) or bool(ANALYSIS_RE.search(prompt))
+        a_task = asyncio.create_task(analyse_symbol(sym, tf)) if wants_chart else None
+        try:
+            a = await a_task if a_task else None
+            async for ev in stream_model(
+                model=MODEL_SEARCH,
+                instructions=RESEARCH_SYSTEM.format(
+                    symbol=sym, tf=tf, price_part=pp, levels_block=levels_block(a)
+                ),
+                messages=messages,
+                web_search=True,
+                max_tokens=1200,
+                max_searches=MAX_SEARCHES["research"],
+            ):
+                yield ev
+        finally:
+            if a_task and not a_task.done():
+                a_task.cancel()
+
+        if a:
+            live = current_price if (sym == default_symbol and current_price) else a["last"]
+            plan, n_levels = plan_overlays("research", prompt)
+            yield {"type": "chart", "chart": build_chart(a, tf, float(live), plan, n_levels)}
         yield {"type": "done", "intent": "research", "wants_to_trade": False, "trade_data": None}
         return
 
@@ -621,8 +889,18 @@ async def run_chat(
                 live = (t or {}).get("last") or (by_symbol.get(symbol) or {}).get("last")
 
             if live:
-                atr = (by_symbol.get(symbol) or {}).get("atr")
+                chosen = by_symbol.get(symbol)
+                atr = (chosen or {}).get("atr")
                 trade_data = build_trade(setup, float(live), tf, atr)
+
+                # key levels + a couple of indicators for the chosen coin (the long/short box
+                # itself is drawn from trade_data by the frontend)
+                if chosen is None:
+                    chosen = await analyse_symbol(symbol, tf)
+                if chosen:
+                    plan, n_levels = plan_overlays("trade", prompt)
+                    yield {"type": "chart", "chart": build_chart(chosen, tf, float(live), plan, n_levels)}
+
                 yield {"type": "trade", "trade_data": trade_data}
             else:
                 yield {"type": "error", "message": "Couldn't fetch a live price to build the trade."}
