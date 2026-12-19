@@ -51,6 +51,8 @@ interface Props {
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
   onClear: () => void;
+  onChart?: (chart: any) => void; // AI chart payload (indicators + drawings)
+  chartActive?: boolean; // false when the trade box was removed from the chart
   onTrade: (p: {
     symbol: string;
     side: string;
@@ -118,6 +120,8 @@ export default function QuickTradeDemo({
   onSignal,
   onLinesChange,
   onClear,
+  onChart,
+  chartActive = true,
   onTrade,
   onClose,
   onOutOfCredits,
@@ -309,20 +313,23 @@ export default function QuickTradeDemo({
     const entryPx = live > 0 ? live : setup.entry || 0;
     const nextLev = setup.leverage ? Math.min(MAX_LEV, Math.max(1, Math.round(setup.leverage))) : lev;
 
+    let nextAmt = amt;
+    if (setup.amount && setup.amount > 0) {
+      const a = hasBalance ? Math.min(setup.amount, maxAffordable) : setup.amount;
+      nextAmt = Number(a.toFixed(2));
+      setAmount(String(nextAmt));
+      setChip(null);
+    }
+
     setSide(next);
     setTp(fmt(setup.tp));
     setSl(fmt(setup.sl));
     setLeverage(nextLev);
-    if (setup.amount && setup.amount > 0) {
-      const a = hasBalance ? Math.min(setup.amount, maxAffordable) : setup.amount;
-      setAmount(String(Number(a.toFixed(2))));
-      setChip(null);
-    }
     setMode("custom");
     setEntry(entryPx);
     setDrawn(true);
     setWhy(false);
-    onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: nextLev });
+    onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: nextAmt, leverage: nextLev });
   }, [setup?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---------- TP / SL dragged on the chart → update the inputs ----------
@@ -333,7 +340,7 @@ export default function QuickTradeDemo({
       lastExtSeqRef.current = 0; // page cleared it → next drag session starts at seq 1 again
       return;
     }
-    if (externalTpSl.seq === lastExtSeqRef.current) return;
+    if (locked || externalTpSl.seq === lastExtSeqRef.current) return;
     lastExtSeqRef.current = externalTpSl.seq;
 
     if (externalTpSl.tp !== undefined) {
@@ -345,7 +352,12 @@ export default function QuickTradeDemo({
       if (Number.isFinite(n) && n > 0) setSl(fmt(n));
     }
     setMode("custom"); // stop the auto 1:3 logic from overwriting the dragged values
-  }, [externalTpSl]);
+  }, [externalTpSl, locked]);
+
+  // trade box was removed from the chart (trash / Del): drop the pending signal here too
+  useEffect(() => {
+    if (!chartActive && drawn && !locked) resetSignal();
+  }, [chartActive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const wasExecuted = useRef(false);
   useEffect(() => {
@@ -395,6 +407,7 @@ export default function QuickTradeDemo({
       setWhy(false);
       setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
       onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
+      onChart?.(d?.chart ?? json?.chart);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't get a signal. Try again.");
     } finally {

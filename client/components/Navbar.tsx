@@ -143,10 +143,6 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
   };
 
   const handleOpenBinance = () => {
-    if (!isVerified) {
-      promptUpgrade();
-      return;
-    }
     setIsModalOpen((v) => !v);
   };
 
@@ -156,10 +152,6 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
   };
 
   const handleConnectBinance = async () => {
-    if (!isVerified) {
-      promptUpgrade();
-      return;
-    }
     if (!email) {
       toast.error("Not authenticated");
       return;
@@ -230,8 +222,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
             
             </motion.button>
 
-            {isVerified ? (
-              <>
+           
                 <span className="px-2 text-sm font-medium tabular-nums sm:px-3 sm:text-base">
                   ${" "}
                   {new Intl.NumberFormat("en-US", {
@@ -250,9 +241,8 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                   <span className="hidden md:inline">Binance</span>
                   <BinanceIcon className="h-5 w-5 text-white md:hidden" />
                 </button>
-              </>
-            ) : (
-              <button
+        
+           {!isVerified && (<button
                 type="button"
                 onClick={promptUpgrade}
                 className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
@@ -261,8 +251,9 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                 <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[11px]">
                   🎁
                 </span>
-              </button>
-            )}
+              </button>)}
+              
+           
 
             <Link
               href="/dashboard?agent=true"
