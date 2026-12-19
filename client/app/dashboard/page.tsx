@@ -799,7 +799,7 @@ function useDrawingTools({
         prev.locked !== next.locked ||
         prev.trade?.executed !== next.trade?.executed ||
         prev.trade?.canClose !== next.trade?.canClose;
-      if (!prev || prev.trade?.executed !== next.trade?.executed) selectedRef.current = LINKED_ID;
+     
       if (structural) bump();
       else dirtyRef.current = true;
     },
@@ -1358,16 +1358,21 @@ function useDrawingTools({
           ctx.strokeStyle = "rgba(255,255,255,0.75)";
           line({ x: xl, y: e.y }, { x: xl + wd, y: e.y });
 
-          const mx = xl + wd / 2;
-          const tr = d.trade;
-          const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
-          const sideName = d.type === "long" ? "Long" : "Short";
-          pill(`Target ${fmtP(tpP)} (${pct(tpP)})${tr ? `  ${usd(tr.tpPnl)}` : ""}`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
-          pill(`Stop ${fmtP(slP)} (${pct(slP)})${tr ? `  ${usd(tr.slPnl)}` : ""}`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
-          const entryLabel = tr
-            ? `${sideName}  ${tr.qty}  R:R ${ratio.toFixed(2)}${tr.executed && tr.pnl != null ? `  ${usd(tr.pnl)}` : ""}`
-            : `${sideName}   R:R ${ratio.toFixed(2)}`;
-          pill(entryLabel, mx, e.y, "#1c1c1c", "#fff", "center");
+          const isSelected = selectedRef.current === d.id;
+          const isEditing = draftRef.current?.d.id === d.id || (drag?.id === d.id && drag.moved);
+
+          if (isSelected && !isEditing) {
+            const mx = xl + wd / 2;
+            const tr = d.trade;
+            const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
+            const sideName = d.type === "long" ? "Long" : "Short";
+            pill(`Target ${fmtP(tpP)} (${pct(tpP)})${tr ? `  ${usd(tr.tpPnl)}` : ""}`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
+            pill(`Stop ${fmtP(slP)} (${pct(slP)})${tr ? `  ${usd(tr.slPnl)}` : ""}`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
+            const entryLabel = tr
+              ? `${sideName}  ${tr.qty}  R:R ${ratio.toFixed(2)}${tr.executed && tr.pnl != null ? `  ${usd(tr.pnl)}` : ""}`
+              : `${sideName}   R:R ${ratio.toFixed(2)}`;
+            pill(entryLabel, mx, e.y, "#1c1c1c", "#fff", "center");
+          }
           break;
         }
         case "measure": {
