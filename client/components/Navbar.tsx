@@ -227,7 +227,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
               className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
             >
               <Play size={13} className="fill-white text-white" />
-              <span className="hidden md:inline">Demo</span>
+            
             </motion.button>
 
             {isVerified ? (
@@ -396,7 +396,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                         onClick={openDemo}
                         className="cursor-pointer text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
                       >
-                        Watch step-by-step demo
+                        Watch step-by-step
                       </button>
                     </p>
                   </div>

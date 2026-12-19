@@ -29,6 +29,8 @@ interface QuickTradeProps {
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
   onClear: () => void;
+  onChart?: (chart: any) => void;   // AI chart payload from /api/scalp
+  chartActive?: boolean;            // false when the trade box was removed from the chart
   onTrade: (p: {
     symbol: string;
     side: string;
@@ -105,6 +107,8 @@ export default function QuickTrade({
   onClose,
   onOutOfCredits,
   setup,
+  onChart,
+  chartActive = true,
 }: QuickTradeProps) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
@@ -336,6 +340,11 @@ export default function QuickTrade({
     setMode("custom");
   }, [externalTpSl?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // trade box was removed from the chart (trash / Del): drop the pending signal here too
+  useEffect(() => {
+    if (!chartActive && drawn && !locked) resetSignal();
+  }, [chartActive]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!drawn || locked) return;
     onLinesChange({ amount: amt, leverage: lev });
@@ -375,6 +384,7 @@ export default function QuickTrade({
       setWhy(false);
       setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
       onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
+      onChart?.(d.chart);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't get a signal. Try again.");
     } finally {
@@ -496,8 +506,8 @@ export default function QuickTrade({
 
   return (
     <div
-      className="w-full max-w-full overflow-x-hidden bg-black px-2.5 pt-2 text-zinc-100 select-none md:w-[290px] md:shrink-0 md:h-full md:overflow-y-auto md:border-l md:border-white/10"
-      style={{ paddingBottom: "max(10px, env(safe-area-inset-bottom))" }}
+      className="w-full max-w-full overflow-x-hidden bg-black px-3.5  text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:border-l md:border-white/10 md:pt-4"
+      style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
       {/* Row 1: connected SELL / BUY split button with AI centered */}
       <div className="relative flex items-stretch gap-0 min-w-0">
@@ -506,14 +516,14 @@ export default function QuickTrade({
           onClick={() => switchSide("SELL")}
           disabled={locked}
           className={cn(
-            "flex-1 min-w-0 h-[44px] flex flex-col items-start justify-center pl-3 pr-7 rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
+            "flex-1 min-w-0 h-[56px] flex flex-col items-start justify-center pl-3.5 pr-9 rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
             !isBuy
               ? "bg-[#FF1744]/18 text-[#FF1744]"
               : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
           )}
         >
-          <span className="text-[10px] font-semibold tracking-wide opacity-90">Sell</span>
-          <span className="text-[13px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+          <span className="text-[11px] font-semibold tracking-wide opacity-90">Sell</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
             {priceLabel}
           </span>
         </button>
@@ -523,9 +533,9 @@ export default function QuickTrade({
           onClick={getSignal}
           disabled={aiLoading || locked || !email}
           aria-label="Get AI trade signal"
-          className="w-8 h-6 shrink-0 rounded-lg bg-white text-black text-[10px] font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition cursor-pointer disabled:bg-zinc-400 disabled:cursor-not-allowed -mx-4 self-center z-10"
+          className="w-10 h-7 shrink-0 rounded-lg bg-white text-black text-xs font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition cursor-pointer disabled:bg-zinc-400 disabled:cursor-not-allowed -mx-5 self-center z-10"
         >
-          {aiLoading ? <LoaderCircle size={12} className="animate-spin" strokeWidth={2.5} /> : "AI"}
+          {aiLoading ? <LoaderCircle size={14} className="animate-spin" strokeWidth={2.5} /> : "AI"}
         </button>
 
         <button
@@ -533,23 +543,23 @@ export default function QuickTrade({
           onClick={() => switchSide("BUY")}
           disabled={locked}
           className={cn(
-            "flex-1 min-w-0 h-[44px] flex flex-col items-end justify-center pr-3 pl-7 rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
+            "flex-1 min-w-0 h-[56px] flex flex-col items-end justify-center pr-3.5 pl-9 rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
             isBuy
               ? "bg-blue-500/18 text-blue-400"
               : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
           )}
         >
-          <span className="text-[10px] font-semibold tracking-wide opacity-90">Buy</span>
-          <span className="text-[13px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+          <span className="text-[11px] font-semibold tracking-wide opacity-90">Buy</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
             {priceLabel}
           </span>
         </button>
       </div>
 
       {/* Row 2: Amount + 3-dots toggle (no leverage badge here) */}
-      <div className="flex items-center gap-1.5 mt-1.5 min-w-0">
-        <div className="flex-1 min-w-0 h-9 flex items-center gap-1 px-2.5 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
-          <span className="text-zinc-500 text-sm font-medium shrink-0">$</span>
+      <div className="flex items-center gap-2 mt-2.5 min-w-0">
+        <div className="flex-1 min-w-0 h-11 flex items-center gap-1.5 px-3 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
+          <span className="text-zinc-500 text-base font-medium shrink-0">$</span>
           <input
             disabled={locked}
             inputMode="decimal"
@@ -559,10 +569,10 @@ export default function QuickTrade({
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
             placeholder="Amount"
-            className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-sm font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
+            className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
           />
           {balance !== null && (
-            <span className="text-[10px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
+            <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
               Avail {fmtMoney(balance)}
             </span>
           )}
@@ -573,11 +583,11 @@ export default function QuickTrade({
           onClick={() => setOpen((v) => !v)}
           aria-label="Toggle leverage, TP and SL"
           className={cn(
-            "h-9 w-9 shrink-0 rounded-xl flex items-center justify-center transition-colors cursor-pointer",
+            "h-11 w-11 shrink-0 rounded-xl flex items-center justify-center transition-colors cursor-pointer",
             open ? "bg-zinc-800 text-white" : "bg-zinc-900/85 text-zinc-300 hover:bg-zinc-900"
           )}
         >
-          <MoreHorizontal size={16} />
+          <MoreHorizontal size={18} />
         </button>
       </div>
 
@@ -588,12 +598,12 @@ export default function QuickTrade({
             initial={{ opacity: 0, height: 0 }}
             animate={{ opacity: 1, height: "auto" }}
             exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
             className="overflow-hidden"
           >
-            <div className="pt-1.5 space-y-1.5">
+            <div className="pt-2.5 space-y-2">
               {/* Amount chips */}
-              <div className="grid grid-cols-5 gap-1 p-0.5 rounded-xl bg-zinc-950">
+              <div className="grid grid-cols-5 gap-1.5 p-1 rounded-xl bg-zinc-950">
                 {CHIPS.map((c) => {
                   const active = chip === c.id;
                   return (
@@ -603,7 +613,7 @@ export default function QuickTrade({
                       disabled={locked || (c.id !== "min" && !hasConnectedBalance)}
                       onClick={() => handleChipClick(c.id)}
                       className={cn(
-                        "h-6 rounded-lg text-[10px] font-semibold transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed",
+                        "h-7 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed",
                         active
                           ? "bg-zinc-800 text-zinc-100 shadow-sm"
                           : "text-zinc-500 hover:text-zinc-300"
@@ -616,26 +626,26 @@ export default function QuickTrade({
               </div>
 
               {/* Leverage slider (only place leverage value is shown) */}
-              <div className="px-3 py-2 rounded-xl bg-zinc-900/85 space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-zinc-400">
+              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-zinc-400">
                   <span>Leverage</span>
                   <span className="text-zinc-100 font-semibold tabular-nums">{lev}x</span>
                 </div>
 
-                <div className="relative px-1 py-1.5">
+                <div className="relative px-1 py-2">
                   <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
                     <div
                       className="absolute left-0 top-0 h-full rounded-full bg-white transition-all"
                       style={{ width: `${levPct}%` }}
                     />
                     <div
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-black shadow transition-all"
+                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black shadow transition-all"
                       style={{ left: `${levPct}%` }}
                     />
                     {LEV_MARKS.map((v) => (
                       <div
                         key={v}
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-1.5 h-1.5 rounded-full border border-white/30"
+                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-white/30"
                         style={{
                           left: `${((v - 1) / (MAX_LEV - 1)) * 100}%`,
                           background: "#ffffff",
@@ -665,32 +675,30 @@ export default function QuickTrade({
               </div>
 
               {/* TP / SL */}
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    { k: "tp", label: "TP", val: tp },
-                    { k: "sl", label: "SL", val: sl },
-                  ] as const
-                ).map((r) => (
-                  <div
-                    key={r.k}
-                    className="h-9 flex items-center gap-1.5 px-2.5 rounded-xl bg-zinc-900/85"
-                  >
-                    <span className="text-[10px] font-medium text-zinc-400 shrink-0">
-                      {r.label}
-                    </span>
-                    <input
-                      disabled={locked}
-                      type="number"
-                      inputMode="decimal"
-                      value={r.val}
-                      onChange={(e) => editLevel(r.k, e.target.value)}
-                      placeholder="Required"
-                      className="flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-xs font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
-                    />
-                  </div>
-                ))}
-              </div>
+              {(
+                [
+                  { k: "tp", label: "Take profit", val: tp },
+                  { k: "sl", label: "Stop loss", val: sl },
+                ] as const
+              ).map((r) => (
+                <div
+                  key={r.k}
+                  className="h-10 flex items-center gap-2.5 px-3.5 rounded-xl bg-zinc-900/85"
+                >
+                  <span className="text-xs font-medium w-[70px] shrink-0 text-zinc-400">
+                    {r.label}
+                  </span>
+                  <input
+                    disabled={locked}
+                    type="number"
+                    inputMode="decimal"
+                    value={r.val}
+                    onChange={(e) => editLevel(r.k, e.target.value)}
+                    placeholder="Required"
+                    className="flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-sm font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
+                  />
+                </div>
+              ))}
 
               {/* AI reason dropdown */}
               {note && (
@@ -698,15 +706,15 @@ export default function QuickTrade({
                   <button
                     type="button"
                     onClick={() => setWhy((v) => !v)}
-                    className="w-full h-8 px-3 flex items-center justify-between text-xs text-zinc-300 cursor-pointer"
+                    className="w-full h-9 px-3.5 flex items-center justify-between text-xs text-zinc-300 cursor-pointer"
                   >
                     <span className="font-medium">Why AI chose {note.side}</span>
-                    <span className="flex items-center gap-1">
+                    <span className="flex items-center gap-1.5">
                       <span className="text-zinc-100 font-semibold tabular-nums">
                         Win Rate {note.confidence}%
                       </span>
                       <ChevronDown
-                        size={13}
+                        size={14}
                         className={cn(
                           "text-zinc-500 transition-transform duration-200",
                           why && "rotate-180"
@@ -723,14 +731,14 @@ export default function QuickTrade({
                         transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
                         className="overflow-hidden"
                       >
-                        <div className="px-3 pb-2.5 pt-0.5 text-xs leading-relaxed">
+                        <div className="px-3.5 pb-3 pt-0.5 text-xs leading-relaxed">
                           <p className="text-zinc-300">{note.reason}</p>
-                          <p className="mt-1 text-[11px] text-zinc-500">Based on {note.basis}</p>
+                          <p className="mt-1.5 text-[11px] text-zinc-500">Based on {note.basis}</p>
                           {!locked && (
                             <button
                               type="button"
                               onClick={clearSignal}
-                              className="mt-1.5 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
+                              className="mt-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
                             >
                               Clear signal
                             </button>
@@ -752,7 +760,7 @@ export default function QuickTrade({
         onClick={trade}
         disabled={busy}
         className={cn(
-          "mt-2 w-full h-10 flex items-center justify-center rounded-xl text-sm font-semibold tracking-wide text-white active:scale-[0.985] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none",
+          "mt-3 w-full h-12 flex items-center justify-center rounded-xl text-[15px] font-semibold tracking-wide text-white active:scale-[0.985] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none",
           isExecuted
             ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
             : isBuy
@@ -761,7 +769,7 @@ export default function QuickTrade({
         )}
       >
         {busy ? (
-          <LoaderCircle size={16} className="animate-spin" />
+          <LoaderCircle size={18} className="animate-spin" />
         ) : isExecuted ? (
           "Close position"
         ) : (

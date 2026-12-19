@@ -8,6 +8,7 @@ import Navbar from "@/components/Navbar";
 import {
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Check,
   Plus,
@@ -67,13 +68,16 @@ interface ExternalTpSl {
 
 interface AdvancedChartProps {
   tradeLines: TradeLines | null;
+  aiChart?: AiChart | null;
   onPriceUpdate: (price: string) => void;
   symbol?: string;
   onSymbolChange?: (s: string) => void;
   symbolLocked?: boolean;
   onIntervalChange?: (interval: string) => void;
   onClose?: () => void;
+  onRemoveTrade?: () => void;
   canClose?: boolean;
+  isExecuted?: boolean;
   canAdjustTpSl?: boolean;
   onTpSlChange?: (patch: { tp?: number; sl?: number }) => void;
 }
@@ -308,7 +312,8 @@ type DrawTool =
   | "long"
   | "short"
   | "measure"
-  | "text";
+  | "text"
+  | "brush";
 
 type ToolId = "cursor" | DrawTool;
 
@@ -316,6 +321,48 @@ interface Pt {
   t: number; // unix seconds (can be in the future)
   p: number; // price
 }
+
+interface TradeInfo {
+  qty: string;
+  tpPnl: number;
+  slPnl: number;
+  pnl: number | null;
+  executed: boolean;
+  canClose: boolean;
+}
+
+interface LinkedTradeInput extends Omit<TradeInfo, never> {
+  side: string;
+  entry: number;
+  tp: number;
+  sl: number;
+  t0: number;
+  t1: number;
+  editable: boolean;
+}
+
+const LINKED_ID = "trade-position";
+
+/* payload the backend (/api/scalp, chat) sends: indicators to enable + drawings to place */
+interface AiDrawingIn {
+  id?: string;
+  type: string;
+  pts: { t: number; p: number }[];
+  color?: string;
+  width?: number;
+  text?: string;
+}
+
+interface AiChart {
+  symbol?: string;
+  seq?: number; // bumps on every new signal so the chart applies it once
+  indicators?: { ema?: number[]; sma?: number[]; rsi?: boolean; macd?: boolean; bb?: boolean; vwap?: boolean; vol?: boolean };
+  drawings?: AiDrawingIn[];
+}
+
+const LIGHT_COLORS = ["#FFFFFF", "#00E676", "#FFB300", "#00B8D4", "#FF9100"];
+const ptsNeeded = (t: string) =>
+  t === "hline" || t === "vline" || t === "text" ? 1 : t === "channel" || t === "long" || t === "short" ? 3 : t === "brush" ? 2 : 2;
 
 interface Drawing {
   id: string;
@@ -325,6 +372,9 @@ interface Drawing {
   width: number;
   text?: string;
   locked?: boolean;
+  linked?: boolean; // the live trade box (not persisted, not part of undo history)
+  trade?: TradeInfo;
+  source?: "ai"; // drawn by the AI (replaced as a group on every new signal)
 }
 
 interface Draft {
@@ -334,6 +384,9 @@ interface Draft {
   downX: number;
   downY: number;
   gesture: boolean;
+  brush?: boolean;
+  lastX?: number;
+  lastY?: number;
 }
 
 const TOOL_META: Record<DrawTool, { label: string; clicks: number; color: string }> = {
@@ -352,10 +405,12 @@ const TOOL_META: Record<DrawTool, { label: string; clicks: number; color: string
   short: { label: "Short position", clicks: 2, color: "#FF1744" },
   measure: { label: "Measure", clicks: 2, color: "#2962FF" },
   text: { label: "Text", clicks: 1, color: "#FFFFFF" },
+  brush: { label: "Brush", clicks: 1, color: "#FFB300" },
 };
 
 const TOOL_GROUPS: { id: string; label: string; tools: DrawTool[] }[] = [
   { id: "lines", label: "Lines", tools: ["trend", "ray", "extended", "arrow", "hline", "vline"] },
+  { id: "brush", label: "Brush", tools: ["brush"] },
   { id: "fib", label: "Channels and fib", tools: ["channel", "fib"] },
   { id: "zones", label: "Zones and shapes", tools: ["liquidity", "rect", "ellipse"] },
   { id: "position", label: "Position", tools: ["long", "short"] },
@@ -534,6 +589,13 @@ function ToolIcon({ id, size = 18 }: { id: ToolId; size?: number }) {
           <path d="M7 13l2 2M10 10l2 2M13 7l2 2" />
         </svg>
       );
+    case "brush":
+      return (
+        <svg {...common}>
+          <path d="M19 3l2 2-9.5 9.5-3-3z" />
+          <path d="M8.5 11.5C6 11.5 4.5 13 4.5 15.5c0 1.6-.8 2.8-1.5 3.5 3.2.6 6.2-.6 6.5-3.5" />
+        </svg>
+      );
     case "text":
       return (
         <svg {...common}>
@@ -554,6 +616,9 @@ interface DrawingDeps {
   secsRef: React.MutableRefObject<number>;
   ready: boolean;
   symbol: string;
+  onLinkedEdit?: (patch: { tp?: number; sl?: number }) => void;
+  onLinkedRemove?: () => void;
+  onLinkedClose?: () => void;
 }
 
 function useDrawingTools({
@@ -565,6 +630,9 @@ function useDrawingTools({
   secsRef,
   ready,
   symbol,
+  onLinkedEdit,
+  onLinkedRemove,
+  onLinkedClose,
 }: DrawingDeps) {
   const [, force] = useState(0);
   const [tool, setToolState] = useState<ToolId>("cursor");
@@ -572,6 +640,9 @@ function useDrawingTools({
   const [stay, setStay] = useState(false);
   const [locked, setLocked] = useState(false);
   const [hidden, setHidden] = useState(false);
+  const [textDraft, setTextDraft] = useState<{ pt?: Pt; editId?: string; initial: string } | null>(null);
+  const textDraftRef = useRef(textDraft);
+  textDraftRef.current = textDraft;
 
   const toolRef = useRef<ToolId>(tool);
   const magnetRef = useRef(magnet);
@@ -592,6 +663,9 @@ function useDrawingTools({
   const futureRef = useRef<string[]>([]);
   const lastSnapRef = useRef("[]");
   const keyRef = useRef(symbol);
+  const linkedRef = useRef<Drawing | null>(null);
+  const cbRef = useRef({ onLinkedEdit, onLinkedRemove, onLinkedClose });
+  cbRef.current = { onLinkedEdit, onLinkedRemove, onLinkedClose };
 
   const bump = useCallback(() => {
     dirtyRef.current = true;
@@ -654,10 +728,19 @@ function useDrawingTools({
   const removeSelected = useCallback(() => {
     const id = selectedRef.current;
     if (!id) return;
+    if (id === LINKED_ID) {
+      const l = linkedRef.current;
+      if (!l || l.trade?.executed) return; // an open position is closed, not removed
+      linkedRef.current = null;
+      selectedRef.current = null;
+      cbRef.current.onLinkedRemove?.();
+      bump();
+      return;
+    }
     drawingsRef.current = drawingsRef.current.filter((d) => d.id !== id);
     selectedRef.current = null;
     commit();
-  }, [commit]);
+  }, [commit, bump]);
 
   const updateSelected = useCallback(
     (patch: Partial<Drawing>) => {
@@ -675,6 +758,117 @@ function useDrawingTools({
     selectedRef.current = null;
     commit();
   }, [commit]);
+
+  const setLinkedTrade = useCallback(
+    (inp: LinkedTradeInput | null) => {
+      const prev = linkedRef.current;
+      if (!inp) {
+        if (prev) {
+          linkedRef.current = null;
+          if (selectedRef.current === LINKED_ID) selectedRef.current = null;
+          bump();
+        }
+        return;
+      }
+      const long = inp.side.toUpperCase() === "BUY";
+      const next: Drawing = {
+        id: LINKED_ID,
+        type: long ? "long" : "short",
+        pts: [
+          { t: inp.t0, p: inp.entry },
+          { t: inp.t1, p: inp.tp },
+          { t: inp.t1, p: inp.sl },
+        ],
+        color: long ? "#00E676" : "#FF1744",
+        width: 2,
+        linked: true,
+        locked: !inp.editable,
+        trade: {
+          qty: inp.qty,
+          tpPnl: inp.tpPnl,
+          slPnl: inp.slPnl,
+          pnl: inp.pnl,
+          executed: inp.executed,
+          canClose: inp.canClose,
+        },
+      };
+      linkedRef.current = next;
+      const structural =
+        !prev ||
+        prev.type !== next.type ||
+        prev.locked !== next.locked ||
+        prev.trade?.executed !== next.trade?.executed ||
+        prev.trade?.canClose !== next.trade?.canClose;
+      if (!prev || prev.trade?.executed !== next.trade?.executed) selectedRef.current = LINKED_ID;
+      if (structural) bump();
+      else dirtyRef.current = true;
+    },
+    [bump]
+  );
+
+  const closeLinked = useCallback(() => cbRef.current.onLinkedClose?.(), []);
+
+  const applyAiDrawings = useCallback(
+    (list: AiDrawingIn[]) => {
+      const valid: Drawing[] = [];
+      for (const raw of list.slice(0, 24)) {
+        const type = raw.type as DrawTool;
+        const meta = TOOL_META[type];
+        if (!meta || !Array.isArray(raw.pts)) continue;
+        const pts = raw.pts
+          .filter((q) => q && Number.isFinite(q.t) && Number.isFinite(q.p) && q.p > 0)
+          .map((q) => ({ t: Number(q.t), p: Number(q.p) }));
+        const need = ptsNeeded(type);
+        if (pts.length < need) continue;
+        valid.push({
+          id: raw.id || uid(),
+          type,
+          pts: type === "brush" ? pts : pts.slice(0, need),
+          color: raw.color || meta.color,
+          width: Math.min(4, Math.max(1, Math.round(raw.width || 1))),
+          text: raw.text ? String(raw.text).slice(0, 80) : undefined,
+          source: "ai",
+        });
+      }
+      drawingsRef.current = [...drawingsRef.current.filter((d) => d.source !== "ai"), ...valid];
+      if (valid.length > 0 && hiddenRef.current) setHidden(false);
+      const sel = selectedRef.current;
+      if (sel && sel !== LINKED_ID && !drawingsRef.current.some((d) => d.id === sel)) selectedRef.current = null;
+      commit();
+    },
+    [commit]
+  );
+
+  const cancelText = useCallback(() => setTextDraft(null), []);
+
+  const submitText = useCallback(
+    (value: string) => {
+      const td = textDraftRef.current;
+      const v = value.trim();
+      if (!td) return;
+      if (!v) {
+        setTextDraft(null);
+        return;
+      }
+      if (td.editId) {
+        drawingsRef.current = drawingsRef.current.map((d) => (d.id === td.editId ? { ...d, text: v } : d));
+        commit();
+      } else if (td.pt) {
+        const d: Drawing = { id: uid(), type: "text", pts: [td.pt], color: TOOL_META.text.color, width: 2, text: v };
+        drawingsRef.current = [...drawingsRef.current, d];
+        selectedRef.current = d.id;
+        commit();
+        if (stayRef.current) setTool("text");
+      }
+      setTextDraft(null);
+    },
+    [commit, setTool]
+  );
+
+  const editText = useCallback(() => {
+    const d = drawingsRef.current.find((q) => q.id === selectedRef.current);
+    if (d && d.type === "text" && !d.locked) setTextDraft({ editId: d.id, initial: d.text || "" });
+  }, []);
 
   // load drawings for the active symbol (times are absolute, so they survive timeframe changes)
   useEffect(() => {
@@ -720,6 +914,7 @@ function useDrawingTools({
       sx: number;
       sy: number;
       moved: boolean;
+      linked: boolean;
     } | null = null;
     let swallow = false;
 
@@ -728,6 +923,17 @@ function useDrawingTools({
     const rel = (e: { clientX: number; clientY: number }) => {
       const r = container.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+
+    const all = () => {
+      const l = linkedRef.current;
+      const base = hiddenRef.current ? [] : drawingsRef.current;
+      return l ? [...base, l] : base;
+    };
+    const interactive = () => {
+      const l = linkedRef.current;
+      const base = hiddenRef.current || lockedRef.current ? [] : drawingsRef.current;
+      return l ? [...base, l] : base;
     };
 
     const dims = () => {
@@ -774,6 +980,17 @@ function useDrawingTools({
     };
 
     const screenPts = (d: Drawing): XY[] | null => {
+      const c = candlesRef.current;
+      if (!c.length) return null;
+      if (d.type === "hline") {
+        const y = series.priceToCoordinate(d.pts[0].p);
+        return y == null ? null : [{ x: 0, y: y as number }];
+      }
+      if (d.type === "vline") {
+        const lg = (d.pts[0].t - c[0].time) / secsRef.current;
+        const x = chart.timeScale().logicalToCoordinate(lg as LightweightCharts.Logical);
+        return x == null ? null : [{ x: x as number, y: 0 }];
+      }
       const S: XY[] = [];
       for (const p of d.pts) {
         const s = toScreen(p);
@@ -784,9 +1001,27 @@ function useDrawingTools({
     };
 
     const getHandles = (d: Drawing, S: XY[], plotW: number, plotH: number) => {
+      if (d.type === "brush") return [];
       if (d.type === "hline") return [{ x: plotW / 2, y: S[0].y, idx: 0 }];
       if (d.type === "vline") return [{ x: S[0].x, y: plotH / 2, idx: 0 }];
-      return S.map((s, idx) => ({ x: s.x, y: s.y, idx }));
+      const hs = S.map((s, idx) => ({ x: s.x, y: s.y, idx }));
+      return d.linked ? hs.filter((h) => h.idx > 0) : hs;
+    };
+
+    // live trade box: only TP / SL move (price only); the entry is the market price
+    const moveLinked = (d: Drawing, idx: number, raw: number) => {
+      const entry = d.pts[0].p;
+      const isBuy = d.type === "long";
+      const abs = Math.abs(entry);
+      const decimals =
+        abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
+      const minStep = Math.pow(10, -decimals);
+      let next = raw;
+      if (idx === 1) next = isBuy ? Math.max(entry + minStep, raw) : Math.min(entry - minStep, raw);
+      else next = isBuy ? Math.min(entry - minStep, raw) : Math.max(entry + minStep, raw);
+      next = Math.max(minStep, Number(next.toFixed(decimals)));
+      d.pts[idx] = { ...d.pts[idx], p: next };
+      cbRef.current.onLinkedEdit?.(idx === 1 ? { tp: next } : { sl: next });
     };
 
     const applyHandle = (d: Drawing, idx: number, pt: Pt) => {
@@ -858,6 +1093,11 @@ function useDrawingTools({
           const ry = Math.abs(S[1].y - S[0].y) / 2 + 3;
           return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
         }
+        case "brush":
+          for (let i = 1; i < S.length; i++) {
+            if (segDist(x, y, S[i - 1].x, S[i - 1].y, S[i].x, S[i].y) < TOL) return true;
+          }
+          return false;
         case "text": {
           const b = textBoxes.get(d.id);
           return !!b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
@@ -870,7 +1110,7 @@ function useDrawingTools({
 
     const hitTest = (x: number, y: number): Hit => {
       const { plotW, plotH } = dims();
-      const sel = drawingsRef.current.find((d) => d.id === selectedRef.current);
+      const sel = interactive().find((d) => d.id === selectedRef.current);
       if (sel && !sel.locked) {
         const S = screenPts(sel);
         if (S) {
@@ -879,7 +1119,7 @@ function useDrawingTools({
           }
         }
       }
-      const list = drawingsRef.current;
+      const list = interactive();
       for (let i = list.length - 1; i >= 0; i--) {
         if (hitDrawing(list[i], x, y)) return { id: list[i].id, handle: -1 };
       }
@@ -973,6 +1213,17 @@ function useDrawingTools({
       ctx.lineJoin = "round";
 
       switch (d.type) {
+        case "brush": {
+          ctx.beginPath();
+          ctx.moveTo(S[0].x, S[0].y);
+          for (let i = 1; i < S.length - 1; i++) {
+            ctx.quadraticCurveTo(S[i].x, S[i].y, (S[i].x + S[i + 1].x) / 2, (S[i].y + S[i + 1].y) / 2);
+          }
+          const tail = S[S.length - 1];
+          ctx.lineTo(tail.x, tail.y);
+          ctx.stroke();
+          break;
+        }
         case "trend":
           line(S[0], S[1]);
           break;
@@ -1078,7 +1329,7 @@ function useDrawingTools({
           line({ x: x + w, y: y + h }, { x: plotW, y: y + h });
           ctx.globalAlpha = 1;
           ctx.setLineDash([]);
-          pill("Liquidity", x + 6, y + 14, rgba(col, 0.9), "#000");
+          pill(d.text || "Liquidity", x + 6, y + 14, rgba(col, 0.9), "#000");
           break;
         }
         case "long":
@@ -1108,9 +1359,15 @@ function useDrawingTools({
           line({ x: xl, y: e.y }, { x: xl + wd, y: e.y });
 
           const mx = xl + wd / 2;
-          pill(`Target ${fmtP(tpP)} (${pct(tpP)})`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
-          pill(`Stop ${fmtP(slP)} (${pct(slP)})`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
-          pill(`${d.type === "long" ? "Long" : "Short"}   R:R ${ratio.toFixed(2)}`, mx, e.y, "#1c1c1c", "#fff", "center");
+          const tr = d.trade;
+          const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
+          const sideName = d.type === "long" ? "Long" : "Short";
+          pill(`Target ${fmtP(tpP)} (${pct(tpP)})${tr ? `  ${usd(tr.tpPnl)}` : ""}`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
+          pill(`Stop ${fmtP(slP)} (${pct(slP)})${tr ? `  ${usd(tr.slPnl)}` : ""}`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
+          const entryLabel = tr
+            ? `${sideName}  ${tr.qty}  R:R ${ratio.toFixed(2)}${tr.executed && tr.pnl != null ? `  ${usd(tr.pnl)}` : ""}`
+            : `${sideName}   R:R ${ratio.toFixed(2)}`;
+          pill(entryLabel, mx, e.y, "#1c1c1c", "#fff", "center");
           break;
         }
         case "measure": {
@@ -1147,6 +1404,21 @@ function useDrawingTools({
           break;
         }
       }
+
+      // text label for any line / zone the AI (or a saved drawing) carries
+      if (d.text && d.type !== "text" && d.type !== "liquidity" && d.type !== "measure" && d.type !== "brush" && !isRR(d.type)) {
+        const fg = LIGHT_COLORS.includes(col.toUpperCase()) ? "#000" : "#fff";
+        const bg = rgba(col, 0.92);
+        const label = d.text;
+        ctx.setLineDash([]);
+        if (d.type === "hline") pill(label, plotW - 8, S[0].y - 13, bg, fg, "right");
+        else if (d.type === "vline") pill(label, S[0].x + 6, 16, bg, fg);
+        else if (d.type === "fib") pill(label, Math.min(S[0].x, S[1].x), Math.min(S[0].y, S[1].y) - 14, bg, fg);
+        else if (d.type === "channel") pill(label, S[0].x + 4, S[0].y - 14, bg, fg);
+        else if (d.type === "rect" || d.type === "ellipse")
+          pill(label, Math.min(S[0].x, S[1].x) + 6, Math.min(S[0].y, S[1].y) + 14, bg, fg);
+        else pill(label, (S[0].x + S[1].x) / 2, (S[0].y + S[1].y) / 2 - 14, bg, fg, "center");
+      }
       ctx.setLineDash([]);
     };
 
@@ -1155,9 +1427,8 @@ function useDrawingTools({
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      if (hiddenRef.current) return;
-
-      const list = draftRef.current ? [...drawingsRef.current, draftRef.current.d] : drawingsRef.current;
+      const base = all();
+      const list = draftRef.current ? [...base, draftRef.current.d] : base;
 
       ctx.save();
       ctx.beginPath();
@@ -1169,13 +1440,13 @@ function useDrawingTools({
       // price-axis tags for horizontal lines
       for (const d of list) {
         if (d.type !== "hline") continue;
-        const s = toScreen(d.pts[0]);
-        if (!s || s.y < 0 || s.y > plotH) continue;
-        pill(fmtP(d.pts[0].p), plotW + 2, s.y, d.color, d.color === "#FFFFFF" ? "#000" : "#fff");
+        const S = screenPts(d);
+        if (!S || S[0].y < 0 || S[0].y > plotH) continue;
+        pill(fmtP(d.pts[0].p), plotW + 2, S[0].y, d.color, d.color === "#FFFFFF" ? "#000" : "#fff");
       }
 
       // handles for the selected drawing
-      const sel = drawingsRef.current.find((d) => d.id === selectedRef.current);
+      const sel = base.find((d) => d.id === selectedRef.current);
       if (sel && !sel.locked) {
         const S = screenPts(sel);
         if (S) {
@@ -1196,14 +1467,6 @@ function useDrawingTools({
     /* ---- creation flow ---- */
 
     const finalize = (d: Drawing) => {
-      if (d.type === "text") {
-        const t = window.prompt("Text", "Note");
-        if (!t) {
-          dirtyRef.current = true;
-          return;
-        }
-        d.text = t;
-      }
       drawingsRef.current = [...drawingsRef.current, d];
       selectedRef.current = d.id;
       if (!stayRef.current) {
@@ -1231,6 +1494,19 @@ function useDrawingTools({
       dr.idx++;
       dr.gesture = false;
       if (dr.idx >= dr.need) {
+        if (isRR(dr.d.type)) {
+          const entry = dr.d.pts[0];
+          if (Math.abs(dr.d.pts[1].t - entry.t) < secsRef.current) {
+            const endT = entry.t + secsRef.current * 20;
+            dr.d.pts[1] = { ...dr.d.pts[1], t: endT };
+            dr.d.pts[2] = { ...dr.d.pts[2], t: endT };
+          }
+          if (Math.abs(dr.d.pts[1].p - entry.p) / entry.p < 0.0005) {
+            const isLong = dr.d.type === "long";
+            dr.d.pts[1] = { ...dr.d.pts[1], p: entry.p * (isLong ? 1.01 : 0.99) };
+            dr.d.pts[2] = { ...dr.d.pts[2], p: entry.p * (isLong ? 0.99 : 1.01) };
+          }
+        }
         draftRef.current = null;
         finalize(dr.d);
       }
@@ -1245,6 +1521,12 @@ function useDrawingTools({
         advance(dr, p);
         return;
       }
+      if (tl === "brush") {
+        const bd: Drawing = { id: uid(), type: "brush", pts: [{ ...p }], color: meta.color, width: 2 };
+        draftRef.current = { d: bd, idx: 1, need: 0, downX: x, downY: y, gesture: true, brush: true, lastX: x, lastY: y };
+        dirtyRef.current = true;
+        return;
+      }
       const n = tl === "channel" || isRR(tl) ? 3 : meta.clicks === 1 ? 1 : 2;
       const d: Drawing = {
         id: uid(),
@@ -1253,6 +1535,13 @@ function useDrawingTools({
         color: meta.color,
         width: 2,
       };
+      if (tl === "text") {
+        toolRef.current = "cursor";
+        setToolState("cursor");
+        setTextDraft({ pt: p, initial: "" });
+        dirtyRef.current = true;
+        return;
+      }
       if (meta.clicks === 1) {
         finalize(d);
         return;
@@ -1270,7 +1559,7 @@ function useDrawingTools({
       if (x > plotW || y > plotH) return; // axes belong to the chart
 
       if (toolRef.current !== "cursor") {
-        const p = fromScreen(x, y, magnetRef.current);
+        const p = fromScreen(x, y, magnetRef.current && toolRef.current !== "brush");
         if (!p) return;
         swallow = true;
         e.preventDefault();
@@ -1279,7 +1568,6 @@ function useDrawingTools({
         return;
       }
 
-      if (hiddenRef.current || lockedRef.current) return;
       const hit = hitTest(x, y);
       if (!hit) {
         if (selectedRef.current) {
@@ -1295,9 +1583,9 @@ function useDrawingTools({
         selectedRef.current = hit.id;
         bump();
       }
-      const d = drawingsRef.current.find((q) => q.id === hit.id)!;
+      const d = all().find((q) => q.id === hit.id)!;
       const startP = fromScreen(x, y, false);
-      if (!d.locked && startP) {
+      if (!d.locked && startP && (!d.linked || hit.handle > 0)) {
         drag = {
           id: d.id,
           handle: hit.handle,
@@ -1306,6 +1594,7 @@ function useDrawingTools({
           sx: x,
           sy: y,
           moved: false,
+          linked: !!d.linked,
         };
       }
       dirtyRef.current = true;
@@ -1319,9 +1608,17 @@ function useDrawingTools({
       const { x, y } = rel(e);
 
       if (drag) {
-        const d = drawingsRef.current.find((q) => q.id === drag!.id);
+        const d = all().find((q) => q.id === drag!.id);
         if (!d) return;
         if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 3) return;
+        if (d.linked) {
+          const price = series.coordinateToPrice(y) as number | null;
+          if (price == null) return;
+          drag.moved = true;
+          moveLinked(d, drag.handle, price);
+          dirtyRef.current = true;
+          return;
+        }
         if (drag.handle >= 0) {
           const p = fromScreen(x, y, magnetRef.current);
           if (!p) return;
@@ -1340,6 +1637,18 @@ function useDrawingTools({
 
       const dr = draftRef.current;
       if (dr) {
+        if (dr.brush) {
+          if (Math.hypot(x - (dr.lastX ?? x), y - (dr.lastY ?? y)) > 2.5) {
+            const bp = fromScreen(x, y, false);
+            if (bp) {
+              dr.d.pts.push(bp);
+              dr.lastX = x;
+              dr.lastY = y;
+              dirtyRef.current = true;
+            }
+          }
+          return;
+        }
         const p = fromScreen(x, y, magnetRef.current);
         if (p) {
           setDraftPt(dr, p);
@@ -1348,7 +1657,7 @@ function useDrawingTools({
         return;
       }
 
-      if (toolRef.current === "cursor" && !hiddenRef.current && !lockedRef.current) {
+      if (toolRef.current === "cursor") {
         const inside = container.contains(e.target as Node);
         container.classList.toggle("dt-hover", inside && !!hitTest(x, y));
       } else container.classList.remove("dt-hover");
@@ -1359,13 +1668,19 @@ function useDrawingTools({
       const { x, y } = rel(e);
 
       if (drag) {
-        if (drag.moved) commit();
+        if (drag.moved && !drag.linked) commit();
         drag = null;
         dirtyRef.current = true;
         return;
       }
 
       const dr = draftRef.current;
+      if (dr && dr.brush) {
+        draftRef.current = null;
+        if (dr.d.pts.length >= 2) finalize(dr.d);
+        else dirtyRef.current = true;
+        return;
+      }
       if (dr && dr.gesture) {
         // click-drag creation: releasing after a drag places the second point
         if (dr.idx === 1 && Math.hypot(x - dr.downX, y - dr.downY) > 8) {
@@ -1391,8 +1706,8 @@ function useDrawingTools({
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selectedRef.current) {
-        const d = drawingsRef.current.find((q) => q.id === selectedRef.current);
-        if (d && !d.locked) {
+        const d = all().find((q) => q.id === selectedRef.current);
+        if (d && (!d.locked || d.linked)) {
           e.preventDefault();
           removeSelected();
         }
@@ -1457,7 +1772,7 @@ function useDrawingTools({
       cancelAnimationFrame(raf);
       container.removeEventListener("pointerdown", onDown, true);
       container.removeEventListener("mousedown", swallowLegacy, true);
-      container.removeEventListener("touchstart", swallowLegacy, true);
+      container.removeEventListener("touchstart", swallowLegacy, { capture: true, passive: true });
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
@@ -1466,7 +1781,10 @@ function useDrawingTools({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
-  const selected = drawingsRef.current.find((d) => d.id === selectedRef.current) ?? null;
+  const selected =
+    (selectedRef.current === LINKED_ID
+      ? linkedRef.current
+      : drawingsRef.current.find((d) => d.id === selectedRef.current)) ?? null;
 
   return {
     tool,
@@ -1486,6 +1804,13 @@ function useDrawingTools({
     undo,
     redo,
     count: drawingsRef.current.length,
+    setLinkedTrade,
+    closeLinked,
+    applyAiDrawings,
+    textDraft,
+    submitText,
+    cancelText,
+    editText,
   };
 }
 
@@ -1494,9 +1819,28 @@ function useDrawingTools({
 type DrawingApi = ReturnType<typeof useDrawingTools>;
 
 const tbBtn =
-  "relative flex items-center justify-center w-9 h-9 rounded-lg text-white/60 hover:text-white hover:bg-white/10 transition-colors cursor-pointer";
+  "relative flex items-center justify-center w-9 h-9 shrink-0 rounded-lg text-white/60 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer";
+const tbActive = "bg-zinc-600 text-white hover:bg-zinc-600 hover:text-white";
+const tbDivider = "shrink-0 w-px h-6 mx-1 bg-white/10 md:w-6 md:h-px md:mx-0 md:my-1";
+const LIGHT_SWATCHES = ["#FFFFFF", "#00E676", "#FFB300", "#00B8D4"];
+
+function useIsDesktop() {
+  const [desktop, setDesktop] = useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 768px)");
+    const update = () => setDesktop(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  return desktop;
+}
+
+const COLLAPSE_KEY = "richacle:toolbar:collapsed";
 
 const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }) {
+  const isDesktop = useIsDesktop();
+  const [collapsed, setCollapsed] = useState(false);
   const [lastInGroup, setLastInGroup] = useState<Record<string, DrawTool>>(() =>
     Object.fromEntries(TOOL_GROUPS.map((g) => [g.id, g.tools[0]]))
   );
@@ -1505,15 +1849,36 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
   const barRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    try {
+      setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "1");
+    } catch {}
+  }, []);
+
+  useEffect(() => {
     if (!flyout) return;
-    const handler = (e: MouseEvent) => {
+    const handler = (e: Event) => {
       const t = e.target as Node;
       if (flyRef.current?.contains(t) || barRef.current?.contains(t)) return;
       setFlyout(null);
     };
     document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
+    document.addEventListener("touchstart", handler, { passive: true });
+    return () => {
+      document.removeEventListener("mousedown", handler);
+      document.removeEventListener("touchstart", handler);
+    };
   }, [flyout]);
+
+  const toggleBar = () => {
+    setFlyout(null);
+    if (!collapsed) api.setTool("cursor");
+    setCollapsed((v) => {
+      try {
+        localStorage.setItem(COLLAPSE_KEY, v ? "0" : "1");
+      } catch {}
+      return !v;
+    });
+  };
 
   const pick = (groupId: string, t: DrawTool) => {
     setLastInGroup((p) => ({ ...p, [groupId]: t }));
@@ -1525,27 +1890,32 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
     e.stopPropagation();
     if (flyout?.id === id) return setFlyout(null);
     const r = e.currentTarget.getBoundingClientRect();
-    setFlyout({ id, top: Math.max(8, Math.min(r.top - 6, window.innerHeight - 280)), left: r.right + 10 });
+    if (isDesktop) {
+      setFlyout({ id, top: Math.max(8, Math.min(r.top - 6, window.innerHeight - 280)), left: r.right + 10 });
+    } else {
+      setFlyout({ id, top: r.bottom + 8, left: Math.max(8, Math.min(r.left - 20, window.innerWidth - 232)) });
+    }
   };
 
   const group = TOOL_GROUPS.find((g) => g.id === flyout?.id);
+  const pos = "absolute z-20 left-2 top-[72px] md:left-3";
 
-  const util = (
-    active: boolean,
-    onClick: () => void,
-    title: string,
-    icon: React.ReactNode,
-    danger?: boolean
-  ) => (
+  if (collapsed) {
+    return (
+      <div className={cn(pos, "p-1 rounded-xl bg-[#0d0d0d] shadow-2xl")}>
+        <button title="Show drawing tools" aria-label="Show drawing tools" onClick={toggleBar} className={tbBtn}>
+          <ToolIcon id="trend" />
+        </button>
+      </div>
+    );
+  }
+
+  const util = (active: boolean, onClick: () => void, title: string, icon: React.ReactNode, danger?: boolean) => (
     <button
       title={title}
       aria-label={title}
       onClick={onClick}
-      className={cn(
-        tbBtn,
-        active && "bg-white/10 text-white",
-        danger && "hover:text-[#FF1744]"
-      )}
+      className={cn(tbBtn, active && tbActive, danger && "hover:text-[#FF1744]")}
     >
       {icon}
     </button>
@@ -1555,52 +1925,61 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
     <>
       <div
         ref={barRef}
-        className="absolute left-3 top-[72px] z-20 max-h-[calc(100%-96px)] overflow-y-auto dt-noscroll flex flex-col items-center gap-0.5 p-1 rounded-2xl bg-[#0d0d0d] border border-white/5 shadow-2xl"
+        className={cn(
+          pos,
+          "flex flex-row md:flex-col items-center gap-0.5 p-1 rounded-2xl bg-[#0d0d0d] shadow-2xl dt-noscroll",
+          "overflow-x-auto md:overflow-x-hidden md:overflow-y-auto max-w-[calc(100%-1rem)] md:max-w-none md:max-h-[calc(100%-96px)]"
+        )}
       >
+        <button title="Hide toolbar" aria-label="Hide toolbar" onClick={toggleBar} className={tbBtn}>
+          <ChevronLeft size={17} />
+        </button>
+
+        <div className={tbDivider} />
+
         <button
           title="Cursor (Esc)"
           aria-label="Cursor"
           onClick={() => api.setTool("cursor")}
-          className={cn(tbBtn, api.tool === "cursor" && "bg-white text-black hover:bg-white hover:text-black")}
+          className={cn(tbBtn, api.tool === "cursor" && tbActive)}
         >
           <ToolIcon id="cursor" />
         </button>
 
-        <div className="w-6 h-px bg-white/10 my-1" />
+        <div className={tbDivider} />
 
         {TOOL_GROUPS.map((g) => {
           const current = lastInGroup[g.id];
           const active = g.tools.includes(api.tool as DrawTool);
           const shown = active ? (api.tool as DrawTool) : current;
+          const multi = g.tools.length > 1;
           return (
-            <div key={g.id} className="flex items-center">
+            <div key={g.id} className="flex items-center shrink-0">
               <button
                 title={TOOL_META[shown].label}
                 aria-label={TOOL_META[shown].label}
                 onClick={() => pick(g.id, shown)}
-                className={cn(tbBtn, "rounded-r-none", active && "bg-white text-black hover:bg-white hover:text-black")}
+                className={cn(tbBtn, multi && "rounded-r-none", active && tbActive)}
               >
                 <ToolIcon id={shown} />
               </button>
-              {g.tools.length > 1 ? (
+              {multi && (
                 <button
                   aria-label={`${g.label} menu`}
                   onClick={(e) => openFlyout(g.id, e)}
                   className={cn(
-                    "h-9 w-3.5 flex items-center justify-center rounded-r-lg text-white/30 hover:text-white hover:bg-white/10 cursor-pointer transition-colors",
-                    active && "bg-white/10 text-white/70"
+                    "h-9 w-4 flex items-center justify-center rounded-r-lg text-white/30 hover:text-white hover:bg-zinc-800 cursor-pointer transition-colors",
+                    active && "bg-zinc-700 text-white/80"
                   )}
                 >
-                  <ChevronRight size={11} />
+                  <ChevronRight size={11} className="rotate-90 md:rotate-0" />
                 </button>
-              ) : (
-                <span className="w-3.5" />
               )}
             </div>
           );
         })}
 
-        <div className="w-6 h-px bg-white/10 my-1" />
+        <div className={tbDivider} />
 
         {util(api.magnet, () => api.setMagnet(!api.magnet), "Magnet (snap to OHLC)", <Magnet size={17} />)}
         {util(
@@ -1616,7 +1995,7 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
         {util(api.locked, () => api.setLocked(!api.locked), api.locked ? "Unlock drawings" : "Lock drawings", api.locked ? <Lock size={17} /> : <Unlock size={17} />)}
         {util(api.hidden, () => api.setHidden(!api.hidden), api.hidden ? "Show drawings" : "Hide drawings", api.hidden ? <EyeOff size={17} /> : <Eye size={17} />)}
 
-        <div className="w-6 h-px bg-white/10 my-1" />
+        <div className={tbDivider} />
 
         {util(false, api.undo, "Undo (Ctrl+Z)", <Undo2 size={17} />)}
         {util(false, api.redo, "Redo (Ctrl+Shift+Z)", <Redo2 size={17} />)}
@@ -1627,7 +2006,7 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
         <div
           ref={flyRef}
           style={{ top: flyout.top, left: flyout.left }}
-          className="fixed z-50 w-56 rounded-xl bg-[#0d0d0d] border border-white/5 shadow-2xl p-1.5"
+          className="fixed z-50 w-56 rounded-xl bg-[#0d0d0d] shadow-2xl p-1.5"
         >
           <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-white/35">{group.label}</div>
           {group.tools.map((t) => (
@@ -1635,8 +2014,8 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
               key={t}
               onClick={() => pick(group.id, t)}
               className={cn(
-                "w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left text-[13px] font-medium text-white/80 hover:bg-white/5 hover:text-white transition-colors cursor-pointer",
-                api.tool === t && "bg-white/5 text-white"
+                "w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-left text-[13px] font-medium text-white/80 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer",
+                api.tool === t && "bg-zinc-700 text-white"
               )}
             >
               <ToolIcon id={t} size={17} />
@@ -1650,19 +2029,62 @@ const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }
   );
 });
 
+const dockPos =
+  "absolute inset-x-0 mx-auto w-fit bottom-10 md:bottom-12 max-w-[calc(100%-1rem)] rounded-2xl bg-[#0d0d0d] shadow-2xl";
+
 const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi }) {
   const d = api.selected;
-  if (!d) return null;
+  if (!d || api.textDraft) return null;
+
+  if (d.linked && d.trade) {
+    return (
+      <div className={cn(dockPos, "z-20 flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll")}>
+        <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
+          Trade position, {d.type === "long" ? "Long" : "Short"}
+        </span>
+        <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
+        {d.trade.executed ? (
+          <button
+            onClick={api.closeLinked}
+            disabled={!d.trade.canClose}
+            className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-[#FF1744] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            Close position
+          </button>
+        ) : (
+          <>
+            {!d.locked && (
+              <span className="px-2 shrink-0 text-[11px] text-white/40 whitespace-nowrap hidden sm:inline">
+                Drag target or stop to adjust
+              </span>
+            )}
+            <button
+              title="Remove (Del)"
+              aria-label="Remove trade box"
+              onClick={api.removeSelected}
+              className={cn(tbBtn, "w-8 h-8 hover:text-[#FF1744]")}
+            >
+              <Trash2 size={15} />
+            </button>
+          </>
+        )}
+      </div>
+    );
+  }
+
   const colorable = !isRR(d.type) && d.type !== "measure";
+  const widthable = !isRR(d.type) && d.type !== "text" && d.type !== "measure";
 
   return (
-    <div className="absolute left-1/2 -translate-x-1/2 bottom-12 z-20 flex items-center gap-1 p-1.5 rounded-2xl bg-[#0d0d0d] border border-white/5 shadow-2xl max-w-[calc(100%-24px)] overflow-x-auto dt-noscroll">
-      <span className="px-2 text-[11px] font-semibold text-white/50 whitespace-nowrap">{TOOL_META[d.type].label}</span>
+    <div className={cn(dockPos, "z-20 flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll")}>
+      <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
+        {TOOL_META[d.type].label}
+      </span>
 
       {colorable && (
         <>
-          <div className="w-px h-5 bg-white/10 mx-1" />
-          <div className="flex items-center gap-1.5 px-1">
+          <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
+          <div className="flex items-center gap-1.5 px-1 shrink-0">
             {PALETTE.map((c) => (
               <button
                 key={c}
@@ -1670,20 +2092,21 @@ const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi
                 disabled={d.locked}
                 onClick={() => api.updateSelected({ color: c })}
                 style={{ background: c }}
-                className={cn(
-                  "w-5 h-5 rounded-full cursor-pointer transition-transform hover:scale-110 disabled:opacity-40 disabled:cursor-not-allowed",
-                  d.color === c ? "ring-2 ring-white ring-offset-2 ring-offset-[#0d0d0d]" : "ring-1 ring-white/10"
+                className="w-6 h-6 shrink-0 rounded-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {d.color === c && (
+                  <Check size={14} strokeWidth={3} className={LIGHT_SWATCHES.includes(c) ? "text-black" : "text-white"} />
                 )}
-              />
+              </button>
             ))}
           </div>
         </>
       )}
 
-      {!isRR(d.type) && d.type !== "text" && d.type !== "measure" && (
+      {widthable && (
         <>
-          <div className="w-px h-5 bg-white/10 mx-1" />
-          <div className="flex items-center">
+          <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
+          <div className="flex items-center shrink-0">
             {[1, 2, 3, 4].map((w) => (
               <button
                 key={w}
@@ -1691,11 +2114,11 @@ const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi
                 disabled={d.locked}
                 onClick={() => api.updateSelected({ width: w })}
                 className={cn(
-                  "w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed",
-                  d.width === w && "bg-white/10"
+                  "w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed",
+                  d.width === w && "bg-zinc-600 hover:bg-zinc-600"
                 )}
               >
-                <span className="block w-4 rounded-full bg-white" style={{ height: w }} />
+                <span className="block w-4 rounded-sm bg-white" style={{ height: w }} />
               </button>
             ))}
           </div>
@@ -1705,21 +2128,18 @@ const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi
       {d.type === "text" && (
         <button
           disabled={d.locked}
-          onClick={() => {
-            const t = window.prompt("Text", d.text || "");
-            if (t) api.updateSelected({ text: t });
-          }}
-          className="px-2.5 h-8 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-white/10 hover:text-white cursor-pointer disabled:opacity-40"
+          onClick={api.editText}
+          className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-white cursor-pointer disabled:opacity-40"
         >
           Edit
         </button>
       )}
 
-      <div className="w-px h-5 bg-white/10 mx-1" />
+      <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
       <button
         title={d.locked ? "Unlock" : "Lock"}
         onClick={() => api.updateSelected({ locked: !d.locked })}
-        className={cn(tbBtn, "w-8 h-8", d.locked && "bg-white/10 text-white")}
+        className={cn(tbBtn, "w-8 h-8", d.locked && tbActive)}
       >
         {d.locked ? <Lock size={15} /> : <Unlock size={15} />}
       </button>
@@ -1735,34 +2155,99 @@ const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi
   );
 });
 
+const TextEditor = memo(function TextEditor({ api }: { api: DrawingApi }) {
+  const td = api.textDraft;
+  const [value, setValue] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!td) return;
+    setValue(td.initial);
+    const id = setTimeout(() => inputRef.current?.focus(), 30);
+    return () => clearTimeout(id);
+  }, [td]);
+
+  if (!td) return null;
+
+  return (
+    <div className={cn(dockPos, "z-30 flex items-center gap-1.5 p-1.5")}>
+      <input
+        ref={inputRef}
+        value={value}
+        maxLength={120}
+        placeholder="Type your note"
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            api.submitText(value);
+          } else if (e.key === "Escape") api.cancelText();
+        }}
+        className="h-9 w-48 sm:w-64 md:w-72 min-w-0 px-3 rounded-lg bg-zinc-900 text-[16px] md:text-[13px] text-white placeholder:text-white/30 outline-none"
+      />
+      <button
+        onClick={api.cancelText}
+        className="h-9 px-3 shrink-0 rounded-lg text-[12px] font-semibold text-white/60 hover:text-white hover:bg-zinc-800 cursor-pointer"
+      >
+        Cancel
+      </button>
+      <button
+        onClick={() => api.submitText(value)}
+        disabled={!value.trim()}
+        className="h-9 px-4 shrink-0 rounded-lg text-[12px] font-semibold bg-zinc-600 text-white hover:bg-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+      >
+        {td.editId ? "Save" : "Add"}
+      </button>
+    </div>
+  );
+});
+
 /* =====================================================================
    INDICATORS  (overlays + RSI / MACD panes on the same chart)
    ===================================================================== */
 
-type IndicatorId = "vol" | "sma" | "ema50" | "ema200" | "bb" | "vwap" | "rsi" | "macd";
-type IndicatorState = Record<IndicatorId, boolean>;
+type FlagId = "vol" | "bb" | "vwap" | "rsi" | "macd";
 
-const INDICATOR_LIST: { id: IndicatorId; label: string; group: "Overlays" | "Panels"; color: string }[] = [
-  { id: "sma", label: "SMA 20", group: "Overlays", color: "#FFB300" },
-  { id: "ema50", label: "EMA 50", group: "Overlays", color: "#2962FF" },
-  { id: "ema200", label: "EMA 200", group: "Overlays", color: "#E040FB" },
-  { id: "bb", label: "Bollinger Bands 20, 2", group: "Overlays", color: "#00B8D4" },
-  { id: "vwap", label: "VWAP (daily)", group: "Overlays", color: "#FF9100" },
-  { id: "vol", label: "Volume", group: "Panels", color: "#5c6bc0" },
-  { id: "rsi", label: "RSI 14", group: "Panels", color: "#B388FF" },
-  { id: "macd", label: "MACD 12, 26, 9", group: "Panels", color: "#2962FF" },
-];
+interface IndicatorState {
+  vol: boolean;
+  bb: boolean;
+  vwap: boolean;
+  rsi: boolean;
+  macd: boolean;
+  ema: number[]; // any periods, e.g. [9, 21]
+  sma: number[];
+}
 
 const INDICATOR_DEFAULTS: IndicatorState = {
   vol: false,
-  sma: false,
-  ema50: false,
-  ema200: false,
   bb: false,
   vwap: false,
   rsi: false,
   macd: false,
+  ema: [],
+  sma: [],
 };
+
+const MA_PRESETS = { ema: [9, 21, 50, 200], sma: [20] };
+const MA_COLORS: Record<number, string> = {
+  9: "#FFB300",
+  20: "#FFB300",
+  21: "#2962FF",
+  34: "#00B8D4",
+  50: "#00B8D4",
+  100: "#FF9100",
+  200: "#E040FB",
+};
+const MA_FALLBACK = ["#B388FF", "#FF9100", "#00B8D4", "#FFB300"];
+const maColor = (n: number) => MA_COLORS[n] ?? MA_FALLBACK[n % MA_FALLBACK.length];
+
+const FLAG_ROWS: { id: FlagId; label: string; group: "Overlays" | "Panels" }[] = [
+  { id: "bb", label: "Bollinger Bands 20, 2", group: "Overlays" },
+  { id: "vwap", label: "VWAP (daily)", group: "Overlays" },
+  { id: "vol", label: "Volume", group: "Panels" },
+  { id: "rsi", label: "RSI 14", group: "Panels" },
+  { id: "macd", label: "MACD 12, 26, 9", group: "Panels" },
+];
 
 type Num = number | null;
 
@@ -1889,10 +2374,18 @@ function useIndicators(
 
     const closes = c.map((x) => x.close);
 
-    /* overlays on the price scale */
-    ensure("sma", on.sma, line("#FFB300"))?.setData(toLine(calcSma(closes, 20)));
-    ensure("ema50", on.ema50, line("#2962FF"))?.setData(toLine(calcEma(closes, 50)));
-    ensure("ema200", on.ema200, line("#E040FB"))?.setData(toLine(calcEma(closes, 200)));
+    /* moving averages: any period, created and removed on demand */
+    const wantMa = new Set<string>([...on.ema.map((p) => `ema${p}`), ...on.sma.map((p) => `sma${p}`)]);
+    for (const key of Object.keys(map)) {
+      if (/^(ema|sma)\d+$/.test(key) && !wantMa.has(key)) {
+        try {
+          chart.removeSeries(map[key]);
+        } catch {}
+        delete map[key];
+      }
+    }
+    for (const p of on.ema) ensure(`ema${p}`, true, line(maColor(p)))?.setData(toLine(calcEma(closes, p)));
+    for (const p of on.sma) ensure(`sma${p}`, true, line(maColor(p)))?.setData(toLine(calcSma(closes, p)));
 
     const bbU = ensure("bbU", on.bb, line("#00B8D4"));
     const bbM = ensure("bbM", on.bb, line("rgba(0,184,212,0.5)"));
@@ -2033,7 +2526,33 @@ function useIndicators(
     sync();
   }, [state, sync]);
 
-  const toggle = useCallback((id: IndicatorId) => setState((s) => ({ ...s, [id]: !s[id] })), []);
+  const toggleFlag = useCallback((id: FlagId) => setState((s) => ({ ...s, [id]: !s[id] })), []);
+
+  const toggleMa = useCallback(
+    (kind: "ema" | "sma", p: number) =>
+      setState((s) => ({
+        ...s,
+        [kind]: s[kind].includes(p) ? s[kind].filter((x) => x !== p) : [...s[kind], p].sort((a, b) => a - b),
+      })),
+    []
+  );
+
+  // AI sets the whole indicator selection at once
+  const apply = useCallback((ai: NonNullable<AiChart["indicators"]>) => {
+    const clean = (a?: number[]) =>
+      Array.from(new Set((a ?? []).map((x) => Math.round(Number(x))).filter((x) => x >= 2 && x <= 400)))
+        .sort((x, y) => x - y)
+        .slice(0, 4);
+    setState({
+      vol: !!ai.vol,
+      bb: !!ai.bb,
+      vwap: !!ai.vwap,
+      rsi: !!ai.rsi,
+      macd: !!ai.macd,
+      ema: clean(ai.ema),
+      sma: clean(ai.sma),
+    });
+  }, []);
 
   const panels = (["rsi", "macd"] as const)
     .filter((k) => state[k])
@@ -2043,32 +2562,96 @@ function useIndicators(
       height: PANEL_H,
     }));
 
-  return { state, toggle, sync, values, panels };
+  return { state, toggleFlag, toggleMa, apply, sync, values, panels };
 }
 
 const IndicatorMenu = memo(function IndicatorMenu({
   state,
-  onToggle,
+  onToggleFlag,
+  onToggleMa,
 }: {
   state: IndicatorState;
-  onToggle: (id: IndicatorId) => void;
+  onToggleFlag: (id: FlagId) => void;
+  onToggleMa: (kind: "ema" | "sma", p: number) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const activeCount = Object.values(state).filter(Boolean).length;
+  const [pos, setPos] = useState({ top: 0, left: 0, width: 272 });
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const activeCount =
+    state.ema.length + state.sma.length + (["vol", "bb", "vwap", "rsi", "macd"] as const).filter((k) => state[k]).length;
 
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    if (!open) return;
+    const outside = (e: Event) => {
+      const t = e.target as Node;
+      if (btnRef.current?.contains(t) || menuRef.current?.contains(t)) return;
+      setOpen(false);
     };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
+    const close = () => setOpen(false);
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("touchstart", outside, { passive: true });
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("touchstart", outside);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  const toggleOpen = () => {
+    if (!open && btnRef.current) {
+      const r = btnRef.current.getBoundingClientRect();
+      const width = Math.min(272, window.innerWidth - 16);
+      setPos({
+        top: r.bottom + 8,
+        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
+        width,
+      });
+    }
+    setOpen((v) => !v);
+  };
+
+  const emaList = Array.from(new Set([...MA_PRESETS.ema, ...state.ema])).sort((a, b) => a - b);
+  const smaList = Array.from(new Set([...MA_PRESETS.sma, ...state.sma])).sort((a, b) => a - b);
+
+  const overlays = [
+    ...emaList.map((p) => ({ key: `ema${p}`, label: `EMA ${p}`, on: state.ema.includes(p), toggle: () => onToggleMa("ema", p) })),
+    ...smaList.map((p) => ({ key: `sma${p}`, label: `SMA ${p}`, on: state.sma.includes(p), toggle: () => onToggleMa("sma", p) })),
+    ...FLAG_ROWS.filter((r) => r.group === "Overlays").map((r) => ({
+      key: r.id,
+      label: r.label,
+      on: state[r.id],
+      toggle: () => onToggleFlag(r.id),
+    })),
+  ];
+  const panelRows = FLAG_ROWS.filter((r) => r.group === "Panels").map((r) => ({
+    key: r.id,
+    label: r.label,
+    on: state[r.id],
+    toggle: () => onToggleFlag(r.id),
+  }));
+
+  const renderRows = (rows: { key: string; label: string; on: boolean; toggle: () => void }[]) =>
+    rows.map((row) => (
+      <button
+        key={row.key}
+        onClick={row.toggle}
+        className={cn(
+          "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-[13px] font-medium text-white/80 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer",
+          row.on && "bg-zinc-700 text-white"
+        )}
+      >
+        <span className="flex-1">{row.label}</span>
+        {row.on && <Check size={14} />}
+      </button>
+    ));
 
   return (
-    <div ref={wrapRef} className="relative pointer-events-auto">
+    <div className="relative pointer-events-auto">
       <button
-        onClick={() => setOpen((v) => !v)}
+        ref={btnRef}
+        onClick={toggleOpen}
         className={cn(
           "flex items-center gap-1.5 p-2 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer",
           open && "text-white"
@@ -2077,42 +2660,22 @@ const IndicatorMenu = memo(function IndicatorMenu({
         <Activity size={14} />
         <span className="hidden sm:inline">Indicators</span>
         {activeCount > 0 && (
-          <span className="min-w-4 h-4 px-1 rounded-full bg-white text-black text-[10px] leading-4 text-center">
+          <span className="min-w-4 h-4 px-1 rounded-md bg-zinc-600 text-white text-[10px] leading-4 text-center">
             {activeCount}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-2 w-64 rounded-2xl bg-[#0d0d0d] border border-white/5 shadow-2xl p-1.5">
-          {(["Overlays", "Panels"] as const).map((g) => (
-            <div key={g}>
-              <div className="px-3 pt-2 pb-1 text-[11px] font-semibold text-white/35">{g}</div>
-              {INDICATOR_LIST.filter((i) => i.group === g).map((ind) => (
-                <button
-                  key={ind.id}
-                  onClick={() => onToggle(ind.id)}
-                  className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left text-[13px] font-medium text-white/80 hover:bg-white/5 hover:text-white transition-colors cursor-pointer"
-                >
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: ind.color }} />
-                  <span className="flex-1">{ind.label}</span>
-                  <span
-                    className={cn(
-                      "w-8 h-[18px] rounded-full p-0.5 transition-colors shrink-0",
-                      state[ind.id] ? "bg-white" : "bg-white/15"
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        "block w-[14px] h-[14px] rounded-full transition-transform",
-                        state[ind.id] ? "translate-x-[14px] bg-black" : "translate-x-0 bg-white/70"
-                      )}
-                    />
-                  </span>
-                </button>
-              ))}
-            </div>
-          ))}
+        <div
+          ref={menuRef}
+          style={{ top: pos.top, left: pos.left, width: pos.width, maxHeight: `calc(100vh - ${pos.top + 16}px)` }}
+          className="fixed z-50 overflow-y-auto dt-noscroll rounded-2xl bg-[#0d0d0d] shadow-2xl p-1.5"
+        >
+          <div className="px-3 pt-2 pb-1 text-[11px] font-semibold text-white/35">Overlays</div>
+          {renderRows(overlays)}
+          <div className="px-3 pt-2 pb-1 text-[11px] font-semibold text-white/35">Panels</div>
+          {renderRows(panelRows)}
         </div>
       )}
     </div>
@@ -2120,18 +2683,6 @@ const IndicatorMenu = memo(function IndicatorMenu({
 });
 
 /* ---------------- chart ---------------- */
-
-const DragGripIcon = () => (
-  <svg width="10" height="12" viewBox="0 0 10 12" fill="none" className="opacity-70 shrink-0">
-    <path
-      d="M5 1L2.5 3.5M5 1L7.5 3.5M5 11L2.5 8.5M5 11L7.5 8.5"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
 
 const INTERVAL_SECS: Record<string, number> = {
   "1m": 60,
@@ -2144,46 +2695,30 @@ const INTERVAL_SECS: Record<string, number> = {
 
 const AdvancedChart = memo(function AdvancedChart({
   tradeLines,
+  aiChart = null,
   onPriceUpdate,
   symbol = "BTC/USDT",
   onSymbolChange,
   symbolLocked,
   onIntervalChange,
   onClose,
+  onRemoveTrade,
   canClose,
+  isExecuted = false,
   canAdjustTpSl = false,
   onTpSlChange,
 }: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
   const seriesRef = useRef<LightweightCharts.ISeriesApi<"Candlestick"> | null>(null);
-  const tpFillRef = useRef<LightweightCharts.ISeriesApi<"Baseline"> | null>(null);
-  const slFillRef = useRef<LightweightCharts.ISeriesApi<"Baseline"> | null>(null);
-  const eLineRef = useRef<LightweightCharts.IPriceLine | null>(null);
-  const tLineRef = useRef<LightweightCharts.IPriceLine | null>(null);
-  const sLineRef = useRef<LightweightCharts.IPriceLine | null>(null);
-  const visualSideRef = useRef<string | null>(null);
-
   const candlesRef = useRef<Candle[]>([]);
   const currentChartTimeRef = useRef<number>(Math.floor(Date.now() / 1000));
   const tradeOpenTimeRef = useRef<number | null>(null);
   const hadTradeLinesRef = useRef(false);
-  const latestTradeLinesRef = useRef<TradeLines | null>(tradeLines);
-  latestTradeLinesRef.current = tradeLines;
 
   const container = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const overlayRef = useRef<HTMLDivElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
-  const activeLinesRef = useRef<LightweightCharts.IPriceLine[]>([]);
-  const draggingRef = useRef<"tp" | "sl" | null>(null);
-  const dragOffsetYRef = useRef<number>(0);
 
-  const [draggingTarget, setDraggingTarget] = useState<"tp" | "sl" | null>(null);
-  const [badgeY, setBadgeY] = useState<{ entry: number | null; tp: number | null; sl: number | null }>({
-    entry: null,
-    tp: null,
-    sl: null,
-  });
   const [interval, setInterval] = useState("15m");
   const [isChartReady, setIsChartReady] = useState(false);
   const [futureCandlesBox] = useState(44);
@@ -2204,133 +2739,28 @@ const AdvancedChart = memo(function AdvancedChart({
     secsRef,
     ready: isChartReady,
     symbol,
+    onLinkedEdit: onTpSlChange,
+    onLinkedRemove: onRemoveTrade,
+    onLinkedClose: onClose,
   });
+  const { setLinkedTrade, applyAiDrawings } = drawing;
+  const { apply: applyIndicators } = indicators;
+
+  // AI signal -> indicators + support/resistance/liquidity/fib drawings (applied once per signal)
+  const appliedSeqRef = useRef(0);
+  useEffect(() => {
+    if (!aiChart || !isChartReady) return;
+    const seq = aiChart.seq ?? 0;
+    if (seq === appliedSeqRef.current) return;
+    if (aiChart.symbol && aiChart.symbol !== symbol) return; // wait until the chart switched symbol
+    appliedSeqRef.current = seq;
+    if (aiChart.indicators) applyIndicators(aiChart.indicators);
+    applyAiDrawings(aiChart.drawings ?? []);
+  }, [aiChart, symbol, isChartReady, applyIndicators, applyAiDrawings]);
 
   useEffect(() => {
     onIntervalChange?.(interval);
   }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (!canAdjustTpSl && draggingRef.current) {
-      draggingRef.current = null;
-      setDraggingTarget(null);
-    }
-  }, [canAdjustTpSl]);
-
-  const clearVisuals = () => {
-    activeLinesRef.current.forEach((line) => seriesRef.current?.removePriceLine(line));
-    activeLinesRef.current = [];
-    eLineRef.current = null;
-    tLineRef.current = null;
-    sLineRef.current = null;
-    visualSideRef.current = null;
-    if (tpFillRef.current && chartInstance.current) {
-      chartInstance.current.removeSeries(tpFillRef.current);
-      tpFillRef.current = null;
-    }
-    if (slFillRef.current && chartInstance.current) {
-      chartInstance.current.removeSeries(slFillRef.current);
-      slFillRef.current = null;
-    }
-  };
-
-  const updateVisuals = (lines: TradeLines | null) => {
-    if (!seriesRef.current || !chartInstance.current) return;
-
-    if (!lines) {
-      clearVisuals();
-      return;
-    }
-
-    const { entry, tp, sl, side } = lines;
-    const upperSide = side.toUpperCase();
-    const isBuy = upperSide === "BUY";
-    const validEntry = Number.isFinite(entry) && entry > 0;
-    const validTp = Number.isFinite(tp) && tp > 0;
-    const validSl = Number.isFinite(sl) && sl > 0;
-
-    if (!validEntry) {
-      clearVisuals();
-      return;
-    }
-
-    const intervalSecs = INTERVAL_SECS[interval] || 900;
-    const startTime = (tradeOpenTimeRef.current ?? currentChartTimeRef.current) as LightweightCharts.UTCTimestamp;
-    const endTime = (startTime + intervalSecs * futureCandlesBox) as LightweightCharts.UTCTimestamp;
-
-    const canReuse =
-      tpFillRef.current &&
-      slFillRef.current &&
-      eLineRef.current &&
-      tLineRef.current &&
-      sLineRef.current &&
-      visualSideRef.current === upperSide;
-
-    if (canReuse) {
-      tpFillRef.current!.applyOptions({ baseValue: { type: "price", price: entry } });
-      slFillRef.current!.applyOptions({ baseValue: { type: "price", price: entry } });
-      tpFillRef.current!.setData(validTp ? [{ time: startTime, value: tp }, { time: endTime, value: tp }] : []);
-      slFillRef.current!.setData(validSl ? [{ time: startTime, value: sl }, { time: endTime, value: sl }] : []);
-      eLineRef.current!.applyOptions({ price: entry });
-      if (validTp) tLineRef.current!.applyOptions({ price: tp });
-      if (validSl) sLineRef.current!.applyOptions({ price: sl });
-      return;
-    }
-
-    clearVisuals();
-    visualSideRef.current = upperSide;
-
-    tpFillRef.current = chartInstance.current.addBaselineSeries({
-      baseValue: { type: "price", price: entry },
-      topFillColor1: isBuy ? "rgba(0, 230, 118, 0.30)" : "rgba(0,0,0,0)",
-      topFillColor2: isBuy ? "rgba(0, 230, 118, 0.20)" : "rgba(0,0,0,0)",
-      bottomFillColor1: !isBuy ? "rgba(0, 230, 118, 0.25)" : "rgba(0,0,0,0)",
-      bottomFillColor2: !isBuy ? "rgba(0, 230, 118, 0.05)" : "rgba(0,0,0,0)",
-      lineVisible: false,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerVisible: false,
-    });
-
-    slFillRef.current = chartInstance.current.addBaselineSeries({
-      baseValue: { type: "price", price: entry },
-      topFillColor1: !isBuy ? "rgba(255, 23, 68, 0.30)" : "rgba(0,0,0,0)",
-      topFillColor2: !isBuy ? "rgba(255, 23, 68, 0.20)" : "rgba(0,0,0,0)",
-      bottomFillColor1: isBuy ? "rgba(255, 23, 68, 0.25)" : "rgba(0,0,0,0)",
-      bottomFillColor2: isBuy ? "rgba(255, 23, 68, 0.05)" : "rgba(0,0,0,0)",
-      lineVisible: false,
-      priceLineVisible: false,
-      lastValueVisible: false,
-      crosshairMarkerVisible: false,
-    });
-
-    tpFillRef.current.setData(validTp ? [{ time: startTime, value: tp }, { time: endTime, value: tp }] : []);
-    slFillRef.current.setData(validSl ? [{ time: startTime, value: sl }, { time: endTime, value: sl }] : []);
-
-    const eLine = seriesRef.current.createPriceLine({
-      price: entry,
-      color: isBuy ? "#1e3a8a" : "#FF1744",
-      lineWidth: 2,
-      lineStyle: LightweightCharts.LineStyle.Solid,
-    });
-    const tLine = seriesRef.current.createPriceLine({
-      price: validTp ? tp : entry,
-      color: "#00E676",
-      lineWidth: 2,
-      lineStyle: LightweightCharts.LineStyle.Solid,
-    });
-    const sLine = seriesRef.current.createPriceLine({
-      price: validSl ? sl : entry,
-      color: "#FF1744",
-      lineWidth: 2,
-      lineStyle: LightweightCharts.LineStyle.Solid,
-    });
-
-    eLineRef.current = eLine;
-    tLineRef.current = tLine;
-    sLineRef.current = sLine;
-    activeLinesRef.current = [eLine, tLine, sLine];
-  };
 
   // create the chart once; ResizeObserver keeps it correct when the layout changes
   useEffect(() => {
@@ -2374,42 +2804,6 @@ const AdvancedChart = memo(function AdvancedChart({
       chartInstance.current = null;
     };
   }, []);
-
-  // badge Y positions
-  useEffect(() => {
-    if (!tradeLines || !seriesRef.current) {
-      setBadgeY({ entry: null, tp: null, sl: null });
-      return;
-    }
-
-    let rafId: number;
-    const update = () => {
-      if (seriesRef.current) {
-        const nextEntry =
-          Number.isFinite(tradeLines.entry) && tradeLines.entry > 0
-            ? seriesRef.current.priceToCoordinate(tradeLines.entry)
-            : null;
-        const nextTp =
-          Number.isFinite(tradeLines.tp) && tradeLines.tp > 0
-            ? seriesRef.current.priceToCoordinate(tradeLines.tp)
-            : null;
-        const nextSl =
-          Number.isFinite(tradeLines.sl) && tradeLines.sl > 0
-            ? seriesRef.current.priceToCoordinate(tradeLines.sl)
-            : null;
-
-        setBadgeY((prev) =>
-          prev.entry === nextEntry && prev.tp === nextTp && prev.sl === nextSl
-            ? prev
-            : { entry: nextEntry, tp: nextTp, sl: nextSl }
-        );
-      }
-      rafId = requestAnimationFrame(update);
-    };
-    update();
-
-    return () => cancelAnimationFrame(rafId);
-  }, [tradeLines, isChartReady]);
 
   // load candles + websocket
   useEffect(() => {
@@ -2467,8 +2861,6 @@ const AdvancedChart = memo(function AdvancedChart({
           indicators.sync();
         }
 
-        if (latestTradeLinesRef.current) updateVisuals(latestTradeLinesRef.current);
-
         const socket = new WebSocket(`wss://${wsBase}/ws/${binanceSymbol.toLowerCase()}@kline_${interval}`);
         wsRef.current = socket;
 
@@ -2512,6 +2904,7 @@ const AdvancedChart = memo(function AdvancedChart({
     };
   }, [isChartReady, symbol, interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // remember when the trade box was first opened (its left edge)
   useEffect(() => {
     if (tradeLines && !hadTradeLinesRef.current) {
       tradeOpenTimeRef.current = currentChartTimeRef.current;
@@ -2520,86 +2913,39 @@ const AdvancedChart = memo(function AdvancedChart({
     hadTradeLinesRef.current = !!tradeLines;
   }, [tradeLines]);
 
+  // trade (QuickTrade / AI setup) -> the same long/short box the toolbar draws
   useEffect(() => {
-    if (isChartReady) updateVisuals(tradeLines);
-  }, [tradeLines, isChartReady, interval]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const handleLinePointerDown = (target: "tp" | "sl", e: React.PointerEvent<HTMLDivElement>) => {
-    if (!canAdjustTpSl || !seriesRef.current || !overlayRef.current || !latestTradeLinesRef.current) return;
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
-
-    const rect = overlayRef.current.getBoundingClientRect();
-    const pointerY = e.clientY - rect.top;
-    const currentVal = target === "tp" ? latestTradeLinesRef.current.tp : latestTradeLinesRef.current.sl;
-    const lineY = Number.isFinite(currentVal) ? seriesRef.current.priceToCoordinate(currentVal) : null;
-    dragOffsetYRef.current = lineY !== null ? pointerY - lineY : 0;
-    draggingRef.current = target;
-    setDraggingTarget(target);
-  };
-
-  const handleLinePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const target = draggingRef.current;
-    const lines = latestTradeLinesRef.current;
-    if (!target || !canAdjustTpSl || !seriesRef.current || !overlayRef.current || !lines) return;
-    e.preventDefault();
-    e.stopPropagation();
-
-    const rect = overlayRef.current.getBoundingClientRect();
-    const rawY = Math.min(Math.max(e.clientY - rect.top - dragOffsetYRef.current, 4), Math.max(4, rect.height - 4));
-    const rawPriceBranded = seriesRef.current.coordinateToPrice(rawY);
-    if (rawPriceBranded === null || !Number.isFinite(rawPriceBranded)) return;
-    const rawPrice = rawPriceBranded as number;
-
-    const entry = lines.entry;
-    const isBuy = lines.side.toUpperCase() === "BUY";
-    const refPrice = entry > 0 ? entry : rawPrice;
-    const abs = Math.abs(refPrice);
-    const decimals =
-      abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
-    const minStep = Math.pow(10, -decimals);
-
-    let nextPrice = rawPrice;
-    if (entry > 0) {
-      if (target === "tp") {
-        nextPrice = isBuy ? Math.max(entry + minStep, rawPrice) : Math.min(entry - minStep, rawPrice);
-      } else {
-        nextPrice = isBuy ? Math.min(entry - minStep, rawPrice) : Math.max(entry + minStep, rawPrice);
-      }
+    if (!tradeLines || !Number.isFinite(tradeLines.entry) || tradeLines.entry <= 0) {
+      setLinkedTrade(null);
+      return;
     }
-    nextPrice = Math.max(minStep, Number(nextPrice.toFixed(decimals)));
 
-    onTpSlChange?.(target === "tp" ? { tp: nextPrice } : { sl: nextPrice });
-  };
-
-  const handleLinePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    draggingRef.current = null;
-    setDraggingTarget(null);
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {}
-  };
-
-  const calcPnl = (target: number) => {
-    if (!tradeLines || !Number.isFinite(target)) return 0;
     const { entry, side, amount = 0, leverage = 1 } = tradeLines;
-    if (!entry) return 0;
     const isBuy = side.toUpperCase() === "BUY";
-    const move = isBuy ? (target - entry) / entry : (entry - target) / entry;
-    return amount * leverage * move;
-  };
+    const valid = (v: number) => Number.isFinite(v) && v > 0;
+    const tp = valid(tradeLines.tp) ? tradeLines.tp : entry;
+    const sl = valid(tradeLines.sl) ? tradeLines.sl : entry;
+    const pnlAt = (target: number) => amount * leverage * (isBuy ? (target - entry) / entry : (entry - target) / entry);
 
-  const calcQty = () => {
-    if (!tradeLines || !tradeLines.entry) return "0";
-    const { entry, amount = 0, leverage = 1 } = tradeLines;
-    return ((amount * leverage) / entry).toFixed(4);
-  };
+    const secs = INTERVAL_SECS[interval] || 900;
+    const t0 = tradeOpenTimeRef.current ?? currentChartTimeRef.current;
+
+    setLinkedTrade({
+      side,
+      entry,
+      tp,
+      sl,
+      t0,
+      t1: t0 + secs * futureCandlesBox,
+      editable: canAdjustTpSl,
+      executed: isExecuted,
+      canClose: !!canClose,
+      qty: ((amount * leverage) / entry).toFixed(4),
+      tpPnl: pnlAt(tp),
+      slPnl: pnlAt(sl),
+      pnl: livePrice !== null ? pnlAt(livePrice) : null,
+    });
+  }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, futureCandlesBox, setLinkedTrade]);
 
   const fmtVal = (v?: number, d = 2) => (v === undefined ? "–" : v.toFixed(d));
 
@@ -2634,7 +2980,7 @@ const AdvancedChart = memo(function AdvancedChart({
           </Select>
         </div>
 
-        <IndicatorMenu state={indicators.state} onToggle={indicators.toggle} />
+        <IndicatorMenu state={indicators.state} onToggleFlag={indicators.toggleFlag} onToggleMa={indicators.toggleMa} />
       </div>
 
       <div className="absolute inset-0 h-full w-full" ref={container} />
@@ -2651,7 +2997,7 @@ const AdvancedChart = memo(function AdvancedChart({
               className="absolute left-0 right-0 border-t border-white/10"
               style={{ top: `${p.top * 100}%`, height: `${p.height * 100}%` }}
             >
-              <div className="absolute left-16 top-1.5 flex items-center gap-2 text-[11px] font-semibold text-white/60">
+              <div className="absolute left-3 md:left-20 top-1.5 flex items-center gap-2 text-[11px] font-semibold text-white/60">
                 {p.id === "rsi" ? (
                   <>
                     <span>RSI 14</span>
@@ -2681,128 +3027,7 @@ const AdvancedChart = memo(function AdvancedChart({
 
       <DrawingToolbar api={drawing} />
       <DrawingStyleBar api={drawing} />
-
-      {tradeLines && (
-        <div
-          ref={overlayRef}
-          className={cn(
-            "absolute inset-0 z-10",
-            draggingTarget ? "pointer-events-auto cursor-ns-resize touch-none" : "pointer-events-none"
-          )}
-        >
-          {canAdjustTpSl && badgeY.tp !== null && (
-            <div
-              onPointerDown={(e) => handleLinePointerDown("tp", e)}
-              onPointerMove={handleLinePointerMove}
-              onPointerUp={handleLinePointerUp}
-              onPointerCancel={handleLinePointerUp}
-              style={{ top: badgeY.tp }}
-              className="absolute left-0 right-16 h-6 -translate-y-1/2 pointer-events-auto cursor-ns-resize touch-none group"
-            >
-              <div
-                className={cn(
-                  "w-full h-[2px] mt-[11px] transition-opacity",
-                  draggingTarget === "tp" ? "bg-[#00E676] opacity-90" : "bg-[#00E676]/0 group-hover:bg-[#00E676]/40"
-                )}
-              />
-            </div>
-          )}
-
-          {canAdjustTpSl && badgeY.sl !== null && (
-            <div
-              onPointerDown={(e) => handleLinePointerDown("sl", e)}
-              onPointerMove={handleLinePointerMove}
-              onPointerUp={handleLinePointerUp}
-              onPointerCancel={handleLinePointerUp}
-              style={{ top: badgeY.sl }}
-              className="absolute left-0 right-16 h-6 -translate-y-1/2 pointer-events-auto cursor-ns-resize touch-none group"
-            >
-              <div
-                className={cn(
-                  "w-full h-[2px] mt-[11px] transition-opacity",
-                  draggingTarget === "sl" ? "bg-[#FF1744] opacity-90" : "bg-[#FF1744]/0 group-hover:bg-[#FF1744]/40"
-                )}
-              />
-            </div>
-          )}
-
-          {badgeY.tp !== null && (
-            <div
-              onPointerDown={canAdjustTpSl ? (e) => handleLinePointerDown("tp", e) : undefined}
-              onPointerMove={canAdjustTpSl ? handleLinePointerMove : undefined}
-              onPointerUp={canAdjustTpSl ? handleLinePointerUp : undefined}
-              onPointerCancel={canAdjustTpSl ? handleLinePointerUp : undefined}
-              className={cn(
-                "absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#00E676] text-[#00E676] text-xs font-semibold px-3 py-1.5 md:py-1 rounded-lg select-none transition-shadow",
-                canAdjustTpSl && "pointer-events-auto cursor-ns-resize touch-none",
-                draggingTarget === "tp" && "ring-2 ring-[#00E676]/50"
-              )}
-              style={{ top: badgeY.tp }}
-            >
-              {canAdjustTpSl && <DragGripIcon />}
-              <span>{calcQty()}</span>|
-              <span>
-                {calcPnl(tradeLines.tp) >= 0 ? "+" : ""}
-                {calcPnl(tradeLines.tp).toFixed(2)} USD
-              </span>
-            </div>
-          )}
-
-          {badgeY.entry !== null && (
-            <div
-              className={cn(
-                "absolute right-28 -translate-y-1/2 flex items-center gap-2 text-xs font-semibold rounded-lg pr-2 border bg-black",
-                tradeLines.side.toUpperCase() === "BUY"
-                  ? "border-blue-500 text-blue-400"
-                  : "border-[#FF1744] text-[#FF1744]"
-              )}
-              style={{ top: badgeY.entry }}
-            >
-              <span
-                className={`${
-                  tradeLines.side.toUpperCase() === "BUY" ? "bg-blue-500" : "bg-[#FF1744]"
-                } p-1 px-2 rounded-l-lg text-white`}
-              >
-                {calcQty()}
-              </span>
-
-              <span>
-                {livePrice !== null
-                  ? `${calcPnl(livePrice) >= 0 ? "+" : ""}${calcPnl(livePrice).toFixed(2)} USD`
-                  : "0.00 USD"}
-              </span>
-
-              {canClose && (
-                <button
-                  onClick={onClose}
-                  className="pointer-events-auto cursor-pointer px-1.5 text-white/60 hover:text-white"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-          )}
-
-          {badgeY.sl !== null && (
-            <div
-              onPointerDown={canAdjustTpSl ? (e) => handleLinePointerDown("sl", e) : undefined}
-              onPointerMove={canAdjustTpSl ? handleLinePointerMove : undefined}
-              onPointerUp={canAdjustTpSl ? handleLinePointerUp : undefined}
-              onPointerCancel={canAdjustTpSl ? handleLinePointerUp : undefined}
-              className={cn(
-                "absolute right-28 -translate-y-1/2 flex items-center gap-2 bg-black border border-[#FF1744] text-[#FF1744] text-xs font-semibold px-3 py-1.5 md:py-1 rounded-lg select-none transition-shadow",
-                canAdjustTpSl && "pointer-events-auto cursor-ns-resize touch-none",
-                draggingTarget === "sl" && "ring-2 ring-[#FF1744]/50"
-              )}
-              style={{ top: badgeY.sl }}
-            >
-              {canAdjustTpSl && <DragGripIcon />}
-              <span>{calcQty()}</span>|
-              <span>{calcPnl(tradeLines.sl).toFixed(2)} USD</span>
-            </div>
-          )}
-        </div>
-      )}
+      <TextEditor api={drawing} />
     </div>
   );
 });
@@ -2984,9 +3209,9 @@ const ModelPicker = memo(function ModelPicker({
 
 function TradeSetupCard({ data, onApply }: { data: any; onApply: (d: any) => void }) {
   const btn =
-    "h-10 w-full items-center justify-center rounded-xl text-white bg-zinc-900 text-neutral-900 font-semibold active:scale-[0.97] transition cursor-pointer";
+    "h-10 w-full items-center justify-center rounded-xl text-white bg-zinc-900 font-semibold active:scale-[0.97] transition cursor-pointer";
   return (
-    <div className="w-full rounded-2xl  p-4 space-y-3">
+    <div className="w-full rounded-2xl p-4 space-y-3">
       {/* mobile: apply + go to dashboard (closes the agent overlay) */}
       <Link href="/dashboard" onClick={() => onApply(data)} className={cn(btn, "flex md:hidden")}>
         Set up trade
@@ -3029,14 +3254,19 @@ function VibeTradingUIContent() {
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const [pendingSetup, setPendingSetup] = useState<any>(null);
+  const [aiChart, setAiChart] = useState<AiChart | null>(null);
 
   const activeSymbolRef = useRef(activeSymbol);
   activeSymbolRef.current = activeSymbol;
+  const isExecutedRef = useRef(isExecuted);
+  isExecutedRef.current = isExecuted;
+  const aiSeqRef = useRef(0);
 
   const canAdjustTpSl = !!activeLines && isWidgetActive && !isTrading && !isExecuted;
 
   /* AI "Set up trade" -> QuickTrade */
   const applySetup = React.useCallback((d: any) => {
+    if (d.chart) setAiChart({ ...d.chart, symbol: d.symbol ?? activeSymbolRef.current, seq: ++aiSeqRef.current });
     if (d.symbol && d.symbol !== activeSymbolRef.current) {
       setCurrentPrice(null);
       setActiveSymbol(d.symbol);
@@ -3050,6 +3280,12 @@ function VibeTradingUIContent() {
       entry: Number(d.entry_price) || 0,
       seq: Date.now(),
     });
+  }, []);
+
+  // QuickTrade /api/scalp result -> indicators + drawings on the chart
+  const handleAiChart = React.useCallback((c: any) => {
+    if (!c) return;
+    setAiChart({ ...c, symbol: c.symbol ?? activeSymbolRef.current, seq: ++aiSeqRef.current });
   }, []);
 
   const showTradeSetup = (data: any) => {
@@ -3090,6 +3326,8 @@ function VibeTradingUIContent() {
     setActiveLines(null);
     setChartTpSl(null);
     setIsWidgetActive(false);
+    // also remove the AI's support/resistance/liquidity drawings (indicators stay as they are)
+    setAiChart({ symbol: activeSymbolRef.current, seq: ++aiSeqRef.current, drawings: [] });
   }, []);
 
   /* effects */
@@ -3311,8 +3549,9 @@ function VibeTradingUIContent() {
     };
 
     let tradeData: any = null;
+    let lastChart: AiChart | null = null;
 
-    const onEvent = (ev: ChatEvent) => {
+    const onEvent = (ev: ChatEvent | { type: "chart"; chart: AiChart }) => {
       switch (ev.type) {
         case "token":
           pending += ev.text;
@@ -3335,6 +3574,20 @@ function VibeTradingUIContent() {
               ? s
               : { ...s, sources: [...s.sources, { url: ev.url, title: ev.title, domain: ev.domain }] }
           );
+          break;
+        case "chart":
+          if (ev.chart) {
+            lastChart = ev.chart;
+            const targetSymbol = ev.chart.symbol;
+            const diffSymbol = !!targetSymbol && targetSymbol !== activeSymbolRef.current;
+            if (!diffSymbol || !isExecutedRef.current) {
+              if (diffSymbol) {
+                setCurrentPrice(null);
+                setActiveSymbol(targetSymbol);
+              }
+              setAiChart({ ...ev.chart, seq: ++aiSeqRef.current });
+            }
+          }
           break;
         case "trade":
           tradeData = ev.trade_data;
@@ -3360,7 +3613,7 @@ function VibeTradingUIContent() {
       flushTokens();
       patch((s) => ({ ...s, streaming: false, steps: s.steps.map((x) => ({ ...x, done: true })) }));
 
-      if (tradeData) showTradeSetup(tradeData);
+      if (tradeData) showTradeSetup(lastChart ? { ...tradeData, chart: lastChart } : tradeData);
     } catch (error) {
       if (raf) cancelAnimationFrame(raf);
       setMessages((prev) => prev.filter((m) => m.id !== msgId));
@@ -3431,15 +3684,20 @@ function VibeTradingUIContent() {
               redirectToUpgrade();
             }}
             setup={pendingSetup}
+            onChart={handleAiChart}
+            chartActive={!!activeLines}
           />
 
           <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
             <AdvancedChart
               symbol={activeSymbol}
               tradeLines={activeLines}
+              aiChart={aiChart}
               onPriceUpdate={setCurrentPrice}
               onIntervalChange={setActiveTimeframe}
               onClose={() => handleCloseOrder(activeSymbol)}
+              onRemoveTrade={clearQuickSignal}
+              isExecuted={isExecuted}
               canClose={isExecuted && !isClosing}
               canAdjustTpSl={canAdjustTpSl}
               onTpSlChange={handleChartTpSlChange}
@@ -3586,6 +3844,15 @@ function VibeTradingUIContent() {
                           className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
                         >
                           Trade
+                        </button>
+                        <button
+                          onClick={() => {
+                            setShowModeMenu(false);
+                            handleSend(`Analyze ${activeSymbol} chart in detail`);
+                          }}
+                          className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
+                        >
+                          Analyze chart
                         </button>
                       </div>
                     )}
