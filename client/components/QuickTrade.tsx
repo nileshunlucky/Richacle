@@ -2,11 +2,10 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, LoaderCircle, MoreHorizontal } from "lucide-react";
+import { LoaderCircle, MoreHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
 type Side = "BUY" | "SELL";
-type Chip = "min" | "10" | "25" | "50" | "max";
 
 export interface QuickLines {
   entry: number;
@@ -55,7 +54,7 @@ interface QuickTradeProps {
 
 const API = "https://api.richacle.com";
 const MIN_NOTIONAL = 100;
-const MIN_TARGET = 101;
+const MIN_TARGET = 100;
 const MAX_SHARE = 0.95;
 const MAX_LEV = 125;
 const LEV_MARKS = [1, 25, 50, 75, 100, 125];
@@ -69,14 +68,6 @@ const SL_PCT: Record<string, number> = {
   "4h": 0.02,
   "1d": 0.04,
 };
-
-const CHIPS: { id: Chip; label: string }[] = [
-  { id: "min", label: "Min" },
-  { id: "10", label: "10%" },
-  { id: "25", label: "25%" },
-  { id: "50", label: "50%" },
-  { id: "max", label: "Max" },
-];
 
 const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 const num = (v: string) => {
@@ -112,7 +103,6 @@ export default function QuickTrade({
 }: QuickTradeProps) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
-  const [chip, setChip] = useState<Chip | null>("min");
   const [leverage, setLeverage] = useState(1);
   const [balance, setBalance] = useState<number | null>(null);
 
@@ -124,13 +114,6 @@ export default function QuickTrade({
   const [aiLoading, setAiLoading] = useState(false);
   const [drawn, setDrawn] = useState(false);
   const [entry, setEntry] = useState(0);
-  const [note, setNote] = useState<{
-    side: Side;
-    reason: string;
-    basis: string;
-    confidence: number;
-  } | null>(null);
-  const [why, setWhy] = useState(false);
 
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
@@ -205,11 +188,6 @@ export default function QuickTrade({
     setAmount(String(Number(nextAmt.toFixed(2))));
   };
 
-  const handleChipClick = (id: Chip) => {
-    setChip(id);
-    if (id === "min") applyMinWithLeverage(amt, balance);
-  };
-
   /* ---------------- auto-fix margin/leverage ---------------- */
   useEffect(() => {
     if (locked || !hasConnectedBalance || trulyInsufficientBalance) return;
@@ -234,15 +212,13 @@ export default function QuickTrade({
       const { nextAmt, nextLev } = buildAutoSetup(null);
       setLeverage(nextLev);
       setAmount(nextAmt);
-      setChip("min");
       return;
     }
-    if (balance !== null && balance > 0 && (!autoSetupDoneRef.current || chip === "min")) {
+    if (balance !== null && balance > 0 && !autoSetupDoneRef.current) {
       const { nextAmt, nextLev } = buildAutoSetup(balance);
       autoSetupDoneRef.current = true;
       setLeverage(nextLev);
       setAmount(nextAmt);
-      setChip("min");
     }
   }, [balance, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -275,16 +251,6 @@ export default function QuickTrade({
     };
   }, [email, isExecuted]);
 
-  /* ---------------- percentage chips ---------------- */
-  useEffect(() => {
-    if (!chip || locked || chip === "min") return;
-    if (balance && balance > 0) {
-      const share = chip === "max" ? MAX_SHARE : Number(chip) / 100;
-      const v = Math.floor(balance * share * 100) / 100;
-      setAmount(v > 0 ? String(v) : "");
-    }
-  }, [chip, balance, locked]);
-
   /* ---------------- default 1:3 TP/SL & live entry ---------------- */
   useEffect(() => {
     if (locked || !live) return;
@@ -297,8 +263,6 @@ export default function QuickTrade({
   }, [live, side, timeframe, mode, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const resetSignal = () => {
-    setNote(null);
-    setWhy(false);
     setDrawn(false);
     setMode("auto");
   };
@@ -323,7 +287,6 @@ export default function QuickTrade({
     setMode("custom");
     setEntry(entryPx);
     setDrawn(true);
-    setWhy(false);
     onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: lev });
   }, [setup?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -340,7 +303,7 @@ export default function QuickTrade({
     setMode("custom");
   }, [externalTpSl?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // trade box was removed from the chart (trash / Del): drop the pending signal here too
+  // trade box was removed from the chart (trash / Del): drop the pending signal here too
   useEffect(() => {
     if (!chartActive && drawn && !locked) resetSignal();
   }, [chartActive]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -381,8 +344,6 @@ export default function QuickTrade({
       setMode("custom");
       setEntry(liveEntry);
       setDrawn(true);
-      setWhy(false);
-      setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
       onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
       onChart?.(d.chart);
     } catch (e) {
@@ -412,11 +373,6 @@ export default function QuickTrade({
     setMode("custom");
     const n = parseFloat(v);
     if (drawn && Number.isFinite(n) && n > 0) onLinesChange({ [kind]: n });
-  };
-
-  const clearSignal = () => {
-    onClear();
-    resetSignal();
   };
 
   const trade = async () => {
@@ -506,7 +462,7 @@ export default function QuickTrade({
 
   return (
     <div
-      className="w-full max-w-full overflow-x-hidden bg-black px-3.5  text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:border-l md:border-white/10 md:pt-4"
+      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto  md:pt-4"
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
       {/* Row 1: connected SELL / BUY split button with AI centered */}
@@ -565,10 +521,9 @@ export default function QuickTrade({
             inputMode="decimal"
             value={amount}
             onChange={(e) => {
-              setChip(null);
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
-            placeholder="Amount"
+            placeholder="0"
             className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
           />
           {balance !== null && (
@@ -591,7 +546,7 @@ export default function QuickTrade({
         </button>
       </div>
 
-      {/* Expandable Drawer: chips, leverage line, TP/SL, AI reason */}
+      {/* Expandable Drawer: leverage line, TP/SL */}
       <AnimatePresence initial={false}>
         {open && (
           <motion.div
@@ -602,29 +557,6 @@ export default function QuickTrade({
             className="overflow-hidden"
           >
             <div className="pt-2.5 space-y-2">
-              {/* Amount chips */}
-              <div className="grid grid-cols-5 gap-1.5 p-1 rounded-xl bg-zinc-950">
-                {CHIPS.map((c) => {
-                  const active = chip === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      disabled={locked || (c.id !== "min" && !hasConnectedBalance)}
-                      onClick={() => handleChipClick(c.id)}
-                      className={cn(
-                        "h-7 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed",
-                        active
-                          ? "bg-zinc-800 text-zinc-100 shadow-sm"
-                          : "text-zinc-500 hover:text-zinc-300"
-                      )}
-                    >
-                      {c.label}
-                    </button>
-                  );
-                })}
-              </div>
-
               {/* Leverage slider (only place leverage value is shown) */}
               <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
@@ -699,56 +631,6 @@ export default function QuickTrade({
                   />
                 </div>
               ))}
-
-              {/* AI reason dropdown */}
-              {note && (
-                <div className="rounded-xl bg-zinc-900/85 overflow-hidden">
-                  <button
-                    type="button"
-                    onClick={() => setWhy((v) => !v)}
-                    className="w-full h-9 px-3.5 flex items-center justify-between text-xs text-zinc-300 cursor-pointer"
-                  >
-                    <span className="font-medium">Why AI chose {note.side}</span>
-                    <span className="flex items-center gap-1.5">
-                      <span className="text-zinc-100 font-semibold tabular-nums">
-                        Win Rate {note.confidence}%
-                      </span>
-                      <ChevronDown
-                        size={14}
-                        className={cn(
-                          "text-zinc-500 transition-transform duration-200",
-                          why && "rotate-180"
-                        )}
-                      />
-                    </span>
-                  </button>
-                  <AnimatePresence initial={false}>
-                    {why && (
-                      <motion.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: "auto", opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
-                        className="overflow-hidden"
-                      >
-                        <div className="px-3.5 pb-3 pt-0.5 text-xs leading-relaxed">
-                          <p className="text-zinc-300">{note.reason}</p>
-                          <p className="mt-1.5 text-[11px] text-zinc-500">Based on {note.basis}</p>
-                          {!locked && (
-                            <button
-                              type="button"
-                              onClick={clearSignal}
-                              className="mt-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
-                            >
-                              Clear signal
-                            </button>
-                          )}
-                        </div>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
             </div>
           </motion.div>
         )}

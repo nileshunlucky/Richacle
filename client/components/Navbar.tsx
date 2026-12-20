@@ -1,10 +1,9 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { Info, Copy, Loader2, Play, X } from "lucide-react";
+import { Info, Copy, Loader2, X , Play} from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/lib/supabaseClient";
 import {
@@ -210,39 +209,27 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
         {/* Right side */}
         <div className="relative">
           <div className="flex items-center gap-1 sm:gap-2">
-            {/* Demo (visible for everyone) */}
-            <motion.button
+            <span className="px-2 text-sm font-medium tabular-nums sm:px-3 sm:text-base">
+              ${" "}
+              {new Intl.NumberFormat("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              }).format(totalPnl)}
+            </span>
+
+            <button
               type="button"
-              onClick={openDemo}
-              aria-label="Watch demo"
-              whileTap={{ scale: 0.95 }}
-              className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
+              onClick={handleOpenBinance}
+              aria-label="Connect Binance"
+              aria-expanded={isModalOpen}
+              className={`${navBtnClass} px-2 py-1.5 md:px-3.5`}
             >
-              <Play size={13} className="fill-white text-white" />
-            
-            </motion.button>
+              <span className="hidden md:inline">Binance</span>
+              <BinanceIcon className="h-5 w-5 text-white md:hidden" />
+            </button>
 
-           
-                <span className="px-2 text-sm font-medium tabular-nums sm:px-3 sm:text-base">
-                  ${" "}
-                  {new Intl.NumberFormat("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  }).format(totalPnl)}
-                </span>
-
-                <button
-                  type="button"
-                  onClick={handleOpenBinance}
-                  aria-label="Connect Binance"
-                  aria-expanded={isModalOpen}
-                  className={`${navBtnClass} px-2 py-1.5 md:px-3.5`}
-                >
-                  <span className="hidden md:inline">Binance</span>
-                  <BinanceIcon className="h-5 w-5 text-white md:hidden" />
-                </button>
-        
-           {!isVerified && (<button
+            {!isVerified && (
+              <button
                 type="button"
                 onClick={promptUpgrade}
                 className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
@@ -251,16 +238,8 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                 <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[11px]">
                   🎁
                 </span>
-              </button>)}
-              
-           
-
-            <Link
-              href="/dashboard?agent=true"
-              className={`${navBtnClass} px-2 py-1.5 md:hidden`}
-            >
-              Agent
-            </Link>
+              </button>
+            )}
           </div>
 
           {/* Connect popover */}
@@ -380,14 +359,15 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
                         className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
                       >
                         Support
-                      </a>{" "}
-                      ·{" "}
+                      </a>
+                    {" "}
                       <button
                         type="button"
                         onClick={openDemo}
-                        className="cursor-pointer text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
+                        className="inline-flex cursor-pointer items-center justify-center gap-1.5 text-white transition-colors underline"
                       >
-                        Watch step-by-step
+                        <Play size={12} className="fill-current" />
+                        How to Connect Binance
                       </button>
                     </p>
                   </div>
