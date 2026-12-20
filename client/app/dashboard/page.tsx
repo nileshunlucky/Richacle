@@ -742,9 +742,8 @@ const INTERVAL_SECS: Record<string, number> = {
 };
 
 // how many past candles are visible when the chart loads (zoomed in)
-const VISIBLE_BARS = 30;
-// empty candles on the right, where the trade box lives
-const FUTURE_BARS = 44;
+const VISIBLE_BARS = 15;
+const FUTURE_BARS = 7;
 
 type RawKline = [number, string, string, string, string, string, ...unknown[]];
 
