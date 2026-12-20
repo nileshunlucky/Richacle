@@ -2,11 +2,10 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, LoaderCircle } from "lucide-react";
+import { ChevronDown, LoaderCircle, MoreHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
 type Side = "BUY" | "SELL";
-type Chip = "min" | "10" | "25" | "50" | "max";
 
 export interface QuickLines {
   entry: number;
@@ -44,7 +43,7 @@ interface Props {
   isTrading: boolean;
   isClosing: boolean;
   /** Laptop layout: 300px side panel, leverage / TP / SL always visible.
-   *  When omitted, falls back to a (min-width: 768px) media query. */
+  - When omitted, falls back to a (min-width: 768px) media query. */
   laptop?: boolean;
   setup?: QuickSetup | null;
   externalTpSl?: ExternalTpSl | null; // TP/SL dragged on the chart
@@ -83,14 +82,6 @@ const SL_PCT: Record<string, number> = {
   "1d": 0.04,
 };
 
-const CHIPS: { id: Chip; label: string }[] = [
-  { id: "min", label: "Min" },
-  { id: "10", label: "10%" },
-  { id: "25", label: "25%" },
-  { id: "50", label: "50%" },
-  { id: "max", label: "Max" },
-];
-
 const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 const num = (v: string) => {
   const x = parseFloat(v);
@@ -128,7 +119,6 @@ export default function QuickTradeDemo({
 }: Props) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
-  const [chip, setChip] = useState<Chip | null>("min");
   const [leverage, setLeverage] = useState(1);
 
   const [tp, setTp] = useState("");
@@ -221,25 +211,17 @@ export default function QuickTradeDemo({
     setAmount(String(Number(nextAmt.toFixed(2))));
   };
 
-  const handleChipClick = (id: Chip) => {
-    setChip(id);
-    if (id === "min") applyMinWithLeverage(amt, balance);
-  };
-
   const handleAutoFix = () => {
     if (!hasBalance || trulyInsufficient) return;
     if (exceedsBalance) {
       applyMinWithLeverage(maxAffordable, balance);
-      setChip("min");
       return;
     }
     if (fixLev !== null) {
       setLeverage(fixLev);
-      setChip(null);
       return;
     }
     applyMinWithLeverage(amt, balance);
-    setChip("min");
   };
 
   /* ---------- auto-fix before ever showing an error ---------- */
@@ -259,24 +241,13 @@ export default function QuickTradeDemo({
   /* ---------- first load / balance change ---------- */
   useEffect(() => {
     if (locked) return;
-    if (!autoSetupDoneRef.current || chip === "min") {
+    if (!autoSetupDoneRef.current) {
       const { nextAmt, nextLev } = buildAutoSetup(balance);
       autoSetupDoneRef.current = true;
       setLeverage(nextLev);
       setAmount(nextAmt);
-      setChip("min");
     }
   }, [balance, locked]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  /* ---------- percent chips (use the FAKE balance) ---------- */
-  useEffect(() => {
-    if (!chip || locked || chip === "min") return;
-    if (balance > 0) {
-      const share = chip === "max" ? MAX_SHARE : Number(chip) / 100;
-      const v = Math.floor(balance * share * 100) / 100;
-      setAmount(v > 0 ? String(v) : "");
-    }
-  }, [chip, balance, locked]);
 
   /* ---------- default 1:3 TP/SL + live entry sync ---------- */
   useEffect(() => {
@@ -318,7 +289,6 @@ export default function QuickTradeDemo({
       const a = hasBalance ? Math.min(setup.amount, maxAffordable) : setup.amount;
       nextAmt = Number(a.toFixed(2));
       setAmount(String(nextAmt));
-      setChip(null);
     }
 
     setSide(next);
@@ -459,7 +429,7 @@ export default function QuickTradeDemo({
     if (!hasBalance) return void toast("Add funds to trade");
     if (exceedsBalance) return void toast(`Insufficient balance. Available: $${fmtMoney(balance)}`);
     if (notional < MIN_NOTIONAL) {
-      return void toast(`Position is $${notional.toFixed(2)}. Minimum is $${MIN_NOTIONAL}. Tap Min or raise leverage.`);
+      return void toast(`Position is $${notional.toFixed(2)}. Minimum is $${MIN_NOTIONAL}. Raise leverage or amount.`);
     }
     if (!(num(tp) > 0)) return void toast("Enter a take profit");
     if (!(num(sl) > 0)) return void toast("Enter a stop loss");
@@ -586,7 +556,7 @@ export default function QuickTradeDemo({
         </div>
       )}
 
-      {/* amount + leverage */}
+      {/* amount + more options (3 dots) */}
       <div className="flex items-center gap-2 mt-2 min-w-0">
         <div className="flex-1 min-w-0 h-11 flex items-center gap-1.5 px-3 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
           <span className="text-zinc-500 text-base font-medium shrink-0">$</span>
@@ -595,7 +565,6 @@ export default function QuickTradeDemo({
             inputMode="decimal"
             value={amount}
             onChange={(e) => {
-              setChip(null);
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
             placeholder="Amount"
@@ -607,14 +576,15 @@ export default function QuickTradeDemo({
         </div>
 
         <button
+          type="button"
           onClick={() => setOpen((v) => !v)}
+          aria-label="More options"
           className={cn(
-            "h-11 shrink-0 whitespace-nowrap flex items-center gap-1 px-3 rounded-xl text-sm font-semibold tabular-nums transition-colors",
+            "h-11 w-11 shrink-0 flex items-center justify-center rounded-xl transition-colors",
             open ? "bg-zinc-800 text-white" : "bg-zinc-900/85 text-zinc-200 hover:bg-zinc-900"
           )}
         >
-          <span>{leverage}x</span>
-          <ChevronDown size={14} className={cn("text-zinc-500 transition-transform duration-200", open && "rotate-180")} />
+          <MoreHorizontal size={18} />
         </button>
       </div>
 
@@ -645,23 +615,6 @@ export default function QuickTradeDemo({
           </div>
         ) : null)}
 
-      {/* chips */}
-      <div className="grid grid-cols-5 gap-1.5 mt-2 p-1 rounded-xl bg-zinc-950">
-        {CHIPS.map((c) => (
-          <button
-            key={c.id}
-            disabled={locked || (c.id !== "min" && !hasBalance)}
-            onClick={() => handleChipClick(c.id)}
-            className={cn(
-              "h-7 rounded-lg text-[11px] font-semibold transition-all disabled:opacity-30",
-              chip === c.id ? "bg-zinc-800 text-zinc-100 shadow-sm" : "text-zinc-500 hover:text-zinc-300"
-            )}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
-
       {/* leverage track + TP / SL */}
       <AnimatePresence initial={false}>
         {expanded && (
@@ -675,8 +628,9 @@ export default function QuickTradeDemo({
             <div className="pt-2.5 space-y-2">
               <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
                 <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <span>Leverage</span>
-                </div>
+  <span>Leverage</span>
+  <span className="text-zinc-100 font-semibold tabular-nums">{lev}x</span>
+</div>
 
                 <div className="relative px-1 py-2">
                   <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
