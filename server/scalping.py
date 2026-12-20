@@ -17,17 +17,22 @@ load_dotenv()
 
 router = APIRouter()
 openai_client = AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-MODEL_SCALP = os.getenv("OPENAI_MODEL_SCALP", "gpt-4o-mini")   # decision (no tools, cheap)
-MODEL_NEWS = os.getenv("OPENAI_MODEL_NEWS", "gpt-4o-mini")     # web research (cached)
+MODEL_SCALP = os.getenv("OPENAI_MODEL_SCALP", "gpt-4o-mini")
+MODEL_NEWS = os.getenv("OPENAI_MODEL_NEWS", "gpt-4o-mini")
 
-SCALP_COST = 1
-RR = 2.0
-NEWS_TTL = 600  # seconds: one web search per coin every 10 min, shared by all users
+SCALP_COST = 1          # credits charged to the user per signal
+RR = 2.0                # TP = 2x the stop distance
+MIN_CANDLES = 55
 
 TIMEFRAMES = {"30s", "1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"}
-SL_LIMITS = {"30s": (0.0008, 0.006), "1m": (0.0008, 0.006)}   # (min, max) stop as % of price
+SL_LIMITS = {"30s": (0.0008, 0.006), "1m": (0.0008, 0.006)}  # (min, max) stop as % of price
 DEFAULT_SL_LIMITS = (0.0015, 0.012)
-MIN_CANDLES = 55
+
+# ---- cost control: web search is the only expensive part (about Rs 1 per search) ----
+NEWS_TTL = 1800         # reuse a coin's news for 30 min
+SEARCH_EARN = 0.05      # search budget earned per request (1 search costs 1.0)
+SEARCH_MAX = 5.0        # budget can never pile up beyond this
+_budget = {"credits": 1.0}
 
 public = ccxt.binance({"enableRateLimit": True, "options": {"defaultType": "future"}})
 
@@ -68,6 +73,13 @@ def norm_symbol(raw: str) -> str:
     return s
 
 
+def clean_text(s: str) -> str:
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)  # markdown links -> text
+    s = re.sub(r"\(?https?://\S+\)?", "", s)         # bare urls
+    s = re.sub(r"[*_`#]", "", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def ema(v: list[float], p: int) -> float:
     k, e = 2 / (p + 1), v[0]
     for x in v[1:]:
@@ -96,7 +108,7 @@ def vwap(h: list[float], l: list[float], c: list[float], v: list[float], t: list
 # ------------------------------ market data ------------------------------
 
 async def fetch_30s(sym: str) -> list[list[float]]:
-    """Binance futures has no 30s candles: build them from spot 1s klines (2 pages in parallel)."""
+    """Binance futures has no 30s candles: build them from spot 1s klines."""
     pair = sym.replace("/", "")
     now = int(time.time() * 1000)
 
@@ -107,9 +119,9 @@ async def fetch_30s(sym: str) -> list[list[float]]:
             return data if isinstance(data, list) else []
 
     async with aiohttp.ClientSession() as session:
-        a, b = await asyncio.gather(page(session, now), page(session, now - 1_000_000))
+        newer, older = await asyncio.gather(page(session, now), page(session, now - 1_000_000))
 
-    by_ts = {int(k[0]): k for k in b + a}  # dedupe overlap
+    by_ts = {int(k[0]): k for k in older + newer}
     out: list[list[float]] = []
     for ts in sorted(by_ts):
         k = by_ts[ts]
@@ -123,28 +135,30 @@ async def fetch_30s(sym: str) -> list[list[float]]:
     return out
 
 
-async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
-    ob_task = asyncio.wait_for(public.fetch_order_book(f"{sym}:USDT", limit=10), timeout=3)
+async def fetch_bid_pct(sym: str) -> Optional[float]:
+    try:
+        ob = await asyncio.wait_for(public.fetch_order_book(f"{sym}:USDT", limit=10), timeout=3)
+        bids = sum(q for _, q in (ob.get("bids") or [])[:10])
+        asks = sum(q for _, q in (ob.get("asks") or [])[:10])
+        return round(100 * bids / (bids + asks), 1) if bids + asks > 0 else None
+    except Exception:
+        return None
 
-    rows: list = []
+
+async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
+    ob_task = asyncio.create_task(fetch_bid_pct(sym))
+
+    rows: list[list[float]] = []
     if tf == "30s":
         try:
             rows = await fetch_30s(sym)
         except Exception:
             rows = []
-        if len(rows) < MIN_CANDLES:  # coin not on spot -> use 1m futures candles instead
-            raw = await asyncio.wait_for(public.fetch_ohlcv(f"{sym}:USDT", "1m", limit=100), timeout=6)
-            rows = [[int(r[0] // 1000), r[1], r[2], r[3], r[4], r[5]] for r in raw]
-        ob = await asyncio.gather(ob_task, return_exceptions=True)
-        ob = ob[0]
-    else:
-        raw, ob = await asyncio.gather(
-            asyncio.wait_for(public.fetch_ohlcv(f"{sym}:USDT", tf, limit=100), timeout=6),
-            ob_task,
-            return_exceptions=True,
+
+    if len(rows) < MIN_CANDLES:  # not 30s, or coin not on spot -> futures candles (1m for 30s)
+        raw = await asyncio.wait_for(
+            public.fetch_ohlcv(f"{sym}:USDT", "1m" if tf == "30s" else tf, limit=100), timeout=6
         )
-        if isinstance(raw, Exception) or not isinstance(raw, list):
-            raise ValueError("No candles")
         rows = [[int(r[0] // 1000), r[1], r[2], r[3], r[4], r[5]] for r in raw]
 
     if len(rows) < MIN_CANDLES:
@@ -160,13 +174,6 @@ async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
     e9, e21, e50 = ema(c, 9), ema(c, 21), ema(c, 50)
     avg_vol = sum(v[-23:-3]) / 20 or 1.0
 
-    ob_bid_pct = None
-    if not isinstance(ob, Exception) and isinstance(ob, dict):
-        bids = sum(q for _, q in (ob.get("bids") or [])[:10])
-        asks = sum(q for _, q in (ob.get("asks") or [])[:10])
-        if bids + asks > 0:
-            ob_bid_pct = round(100 * bids / (bids + asks), 1)
-
     data = {
         "h": h,
         "l": l,
@@ -180,7 +187,7 @@ async def fetch_market(sym: str, tf: str) -> tuple[dict, Optional[float]]:
         "momentum": "up" if c[-2] > o[-4] else "down",
         "trend": "bullish" if c[-1] > e9 > e21 > e50 else "bearish" if c[-1] < e9 < e21 < e50 else "mixed",
     }
-    return data, ob_bid_pct
+    return data, await ob_task
 
 
 # ------------------------------ support / resistance ------------------------------
@@ -230,7 +237,9 @@ def levels(ind: dict, live: float) -> tuple[Optional[dict], Optional[dict]]:
     return res, sup
 
 
-def pick_stop_risk(is_buy: bool, live: float, ai_sl: float, a: float, res: Optional[dict], sup: Optional[dict], tf: str) -> float:
+def pick_stop_risk(
+    is_buy: bool, live: float, ai_sl: float, a: float, res: Optional[dict], sup: Optional[dict], tf: str
+) -> float:
     lo_pct, hi_pct = SL_LIMITS.get(tf, DEFAULT_SL_LIMITS)
     lo, hi = live * lo_pct, live * hi_pct
 
@@ -246,17 +255,10 @@ def pick_stop_risk(is_buy: bool, live: float, ai_sl: float, a: float, res: Optio
     return max(lo, min(risk, hi))
 
 
-# ------------------------------ web research (cached per coin) ------------------------------
+# ------------------------------ web research (cached + budgeted) ------------------------------
 
 _news_cache: dict[str, tuple[float, str]] = {}
 _news_locks: dict[str, asyncio.Lock] = {}
-
-
-def clean_text(s: str) -> str:
-    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)   # markdown links -> text
-    s = re.sub(r"\(?https?://\S+\)?", "", s)          # bare urls
-    s = re.sub(r"[*_`#]", "", s)
-    return re.sub(r"\s+", " ", s).strip()
 
 
 async def get_news(base: str) -> str:
@@ -269,17 +271,25 @@ async def get_news(base: str) -> str:
         hit = _news_cache.get(base)  # another request may have just filled it
         if hit and time.time() - hit[0] < NEWS_TTL:
             return hit[1]
+
+        stale = hit[1] if hit else ""
+
+        # budget used up: reuse older news (or none), never pay
+        if _budget["credits"] < 1:
+            return stale
+        _budget["credits"] -= 1
+
         try:
             r = await asyncio.wait_for(
                 openai_client.responses.create(
                     model=MODEL_NEWS,
-                    tools=[{"type": "web_search_preview", "search_context_size": "low"}],
+                    tools=[{"type": "web_search", "search_context_size": "low"}],
                     input=(
                         f"Search the web once for the latest news and market sentiment on the crypto {base} "
                         f"from the last 24 hours. Reply with ONE sentence under 25 words and no links. "
                         f"If nothing notable, say there is no major news."
                     ),
-                    max_output_tokens=120,
+                    max_output_tokens=80,
                     extra_body={"max_tool_calls": 1},
                 ),
                 timeout=14,
@@ -287,10 +297,11 @@ async def get_news(base: str) -> str:
             text = clean_text(r.output_text or "")
         except Exception as e:
             print(f"[scalp news] {e}")
-            return ""
+            return stale
+
         if text:
             _news_cache[base] = (time.time(), text)
-        return text
+        return text or stale
 
 
 # ------------------------------ endpoint ------------------------------
@@ -318,8 +329,11 @@ async def scalp(
         exists = await asyncio.to_thread(users_collection.find_one, {"email": email}, {"_id": 1})
         raise HTTPException(403 if exists else 404, "Credits exhausted" if exists else "User not found")
 
+    # every request earns a little search budget
+    _budget["credits"] = min(SEARCH_MAX, _budget["credits"] + SEARCH_EARN)
+
     try:
-        # market data and web research run at the same time
+        # market data and news run at the same time
         (ind, ob_bid_pct), news = await asyncio.gather(fetch_market(sym, tf), get_news(base))
 
         try:
