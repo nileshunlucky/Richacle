@@ -1531,20 +1531,13 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
   );
 }
 
-function FakeNavbar({
-  isExecuted,
-  onPump,
-}: {
-  isExecuted: boolean;
-  onPump: () => void;
-}) {
+function FakeNavbar() {
   return (
     <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-3 md:px-12 border-b border-white/5 relative z-30">
-      {/* LOGO = PUMP while a trade is open */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="h-8 md:h-10 cursor-pointer select-none" src="/logo.png" alt="Richacle" draggable={false} />
 
-      <Link href="/login" className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10">
+      <Link href="/signup" className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10">
         Sign up
       </Link>
     </nav>
@@ -1873,13 +1866,7 @@ function VibeTradingUIContent() {
     <>
       <div className="flex flex-col h-[100dvh] overflow-hidden">
       <FakeNavbar
-        balanceInput={balanceInput}
-        onBalanceChange={setBalanceInput}
-        isExecuted={isExecuted}
-        onPump={() => nudgePrice(1)}
-        onDump={() => nudgePrice(-1)}
-        onUpgrade={redirectToUpgrade}
-      />
+/>
       <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans">
         {/* chart (left) + LoginTrade (right on laptop, below the chart on mobile) */}
         <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 relative">
