@@ -1753,8 +1753,10 @@ function VibeTradingUIContent() {
       // move in "profit units", then keep the natural path inside the levels the user set
       let gain = prog * entry * (prog >= 0 ? DEF_TP : DEF_SL);
       const { tp, sl } = liveLevelsRef.current;
-      if (tp > 0) gain = Math.min(gain, (tp - entry) * dir - margin);
-      if (sl > 0) gain = Math.max(gain, (sl - entry) * dir + margin);
+      const tpMargin = tp > 0 ? Math.min(margin, Math.abs(tp - entry) * 0.25) : margin;
+      const slMargin = sl > 0 ? Math.min(margin, Math.abs(sl - entry) * 0.25) : margin;
+      if (tp > 0) gain = Math.min(gain, (tp - entry) * dir - tpMargin);
+      if (sl > 0) gain = Math.max(gain, (sl - entry) * dir + slMargin);
 
       nudgeRef.current *= NUDGE_DECAY;
       const p = entry + gain * dir + nudgeRef.current;
@@ -1875,11 +1877,22 @@ function VibeTradingUIContent() {
       const result = await post("entry/open", { symbol, side, leverage, amount });
 
       const realEntry = Number(result.entryPrice);
+      const entryPx = realEntry || linesRef.current?.entry || tradeParams.entry;
+      const isBuy = side.toUpperCase() === "BUY";
+      const rawTp = linesRef.current?.tp ?? 0;
+      const rawSl = linesRef.current?.sl ?? 0;
+
+      // Keep TP/SL only if they are still on the valid side of the filled entry price
+      const tp = rawTp > 0 && (isBuy ? rawTp > entryPx : rawTp < entryPx) ? rawTp : 0;
+      const sl = rawSl > 0 && (isBuy ? rawSl < entryPx : rawSl > entryPx) ? rawSl : 0;
+
       liveLevelsRef.current = { tp: 0, sl: 0 };
-      setIsExecuted(true);
-      // only the entry is placed: suggested TP / SL lines are removed, the user drags their own
-      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp: 0, sl: 0 } : prev));
+      setActiveLines((prev) => (prev ? { ...prev, entry: entryPx, tp, sl } : prev));
       toast(`Order placed ${symbol}`);
+
+      if (tp > 0) await syncLevel("tp", tp, symbol);
+      if (sl > 0) await syncLevel("sl", sl, symbol);
+      setIsExecuted(true);
 
       return realEntry;
     } catch (error) {
