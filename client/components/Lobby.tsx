@@ -2,10 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, memo, Suspense } from "react";
 import LoginTrade, { type QuickLines } from "@/components/LoginTrade";
-import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
-import { motion, AnimatePresence } from "framer-motion";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { ChevronDown, X, Search, Info, Copy, Loader2, Play } from "lucide-react";
+import { ChevronDown, X, Search } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { toast } from "sonner";
 import * as LightweightCharts from "lightweight-charts";
@@ -27,8 +24,6 @@ const IDLE_TICKS_PER_CANDLE = 120;
 const IDLE_NOISE = 0.0004;
 const IDLE_DRIFT = 0.00004;
 const IDLE_PULL = 0.001;
-const NUDGE_MIN = 0.04; // each pump / dump click moves 4% .. 9% of the TP-SL range
-const NUDGE_MAX = 0.09;
 const NUDGE_DECAY = 0.985;
 const DEF_TP = 0.006; // range used while no TP / SL is set
 const DEF_SL = 0.003;
@@ -497,22 +492,6 @@ function useTradeBox({
       ctx.closePath();
     };
 
-    const pill = (text: string, x: number, y: number, bg: string, fg = "#fff", align: "left" | "center" | "right" = "left") => {
-      ctx.font = FONT;
-      const pad = 7;
-      const tw = ctx.measureText(text).width;
-      const bw = tw + pad * 2;
-      const bh = 20;
-      const bx = align === "left" ? x : align === "center" ? x - bw / 2 : x - bw;
-      ctx.fillStyle = bg;
-      rr(bx, y - bh / 2, bw, bh, 6);
-      ctx.fill();
-      ctx.fillStyle = fg;
-      ctx.textBaseline = "middle";
-      ctx.textAlign = "left";
-      ctx.fillText(text, bx + pad, y + 0.5);
-    };
-
     // AI label: bold confidence, then the reason in the same white, wrapped to fit
     const aiCard = (head: string, reason: string, cx: number, cy: number, plotW: number, plotH: number) => {
       const bold = FONT.replace("600", "800");
@@ -780,8 +759,8 @@ function useTradeBox({
     };
 
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      const tagName = (e.target as HTMLElement | null)?.tagName;
+      if (tagName === "INPUT" || tagName === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
 
       if (e.key === "Escape" && selectedRef.current) {
         selectedRef.current = false;
@@ -1391,153 +1370,16 @@ function parseSignal(params: URLSearchParams) {
 
 /* ---------------- demo navbar ---------------- */
 
-const SERVER_IP = "15.252.188.100";
-const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
-const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
-const fieldClass =
-  "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
-const labelClass = "px-1 text-[11px] uppercase tracking-wider text-white/40";
-const navBtnClass =
-  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white select-none";
-
-const randomKey = (n = 64) => {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  return Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-};
-
-const BinanceIcon = ({ className }: { className?: string }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
-    <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
-  </svg>
-);
-
-function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: () => void }) {
-  const [key, setKey] = useState("");
-  const [secret, setSecret] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [showTip, setShowTip] = useState(false);
-
-  useEffect(() => {
-    setKey(randomKey());
-    setSecret(randomKey());
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const connect = async () => {
-    setLoading(true);
-    await sleep(900);
-    toast("Binance Connected");
-    setLoading(false);
-    onClose();
-  };
-
-  return (
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <motion.div
-        initial={{ opacity: 0, y: -6, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: -6, scale: 0.98 }}
-        transition={{ duration: 0.15 }}
-        className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl ring-1 ring-white/[0.06]"
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <BinanceIcon className="h-4 w-4 text-white" />
-            <h2 className="text-sm font-semibold">Connect Binance</h2>
-          </div>
-          <button onClick={onClose} aria-label="Close" className="cursor-pointer text-white/40 transition-colors hover:text-white">
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="space-y-1.5">
-          <label className={labelClass}>API key</label>
-          <input type="text" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste your API key" className={fieldClass} />
-        </div>
-
-        <div className="space-y-1.5">
-          <label className={labelClass}>Secret key</label>
-          <input
-            type="password"
-            autoComplete="off"
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && connect()}
-            placeholder="Paste your API secret"
-            className={fieldClass}
-          />
-        </div>
-
-        <div className="space-y-1.5">
-          <label className={cn(labelClass, "flex items-center gap-1.5")}>
-            Whitelist this IP
-            <Tooltip open={showTip || undefined}>
-              <TooltipTrigger asChild>
-                <button type="button" className="outline-none">
-                  <Info onClick={() => window.innerWidth < 768 && setShowTip((v) => !v)} size={12} className="text-white/30 transition-colors hover:text-white/70" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                <p>Copy this IP to Binance&apos;s IP restriction setting.</p>
-              </TooltipContent>
-            </Tooltip>
-          </label>
-          <div
-            onClick={() => {
-              navigator.clipboard.writeText(SERVER_IP);
-              toast("IP copied");
-            }}
-            className="flex cursor-pointer items-center justify-between rounded-lg bg-white/5 px-3 py-2.5 text-sm transition-colors hover:bg-white/10"
-          >
-            <span className="text-white/90">{SERVER_IP}</span>
-            <Copy size={14} className="text-white/40" />
-          </div>
-        </div>
-
-        <button
-          onClick={connect}
-          disabled={loading || !key.trim() || !secret.trim()}
-          className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-white py-2.5 text-sm font-semibold text-black transition-all hover:bg-white/90 active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          {loading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
-        </button>
-
-        <div className="space-y-2 border-t border-white/5 pt-3 text-center text-xs text-white/50">
-          <p>
-            No Binance account?{" "}
-            <a href={BINANCE_REF_LINK} target="_blank" rel="noopener noreferrer sponsored" className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
-              Create one free
-            </a>
-          </p>
-          <p className="flex items-center gap-1">
-            Need help?{" "}
-            <a href={GMAIL_LINK} className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
-              Support
-            </a>
-            <button type="button" onClick={onDemo} className="cursor-pointer flex items-center gap-1 text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
-            <Play size={13} className="fill-white text-white" />
-              How to connect Binance
-            </button>
-          </p>
-        </div>
-      </motion.div>
-    </>
-  );
-}
-
 function FakeNavbar() {
   return (
     <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-3 md:px-12 border-b border-white/5 relative z-30">
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img className="h-8 md:h-10 cursor-pointer select-none" src="/logo.png" alt="Richacle" draggable={false} />
 
-      <Link href="/signup" className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10">
+      <Link
+        href="/login"
+        className="relative inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
+      >
         Sign up
       </Link>
     </nav>
@@ -1565,7 +1407,7 @@ function VibeTradingUIContent() {
   const balance = parseFloat(balanceInput) || 0;
   const [simPrice, setSimPrice] = useState<number | null>(null);
   const [hasSim, setHasSim] = useState(false);
-  const nudgeRef = useRef(0); // pump / dump offset in price units
+  const nudgeRef = useRef(0);
   const exitPriceRef = useRef<number | null>(null);
   const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
   const [activeTimeframe, setActiveTimeframe] = useState(DEFAULT_INTERVAL);
@@ -1668,7 +1510,7 @@ function VibeTradingUIContent() {
     })();
   }, []);
 
-  /* demo price while a trade is open: natural path never hits TP / SL, pump / dump can */
+  /* demo price while a trade is open: natural path never hits TP / SL */
   useEffect(() => {
     if (!isExecuted || !linesRef.current) return;
     const { entry, side } = linesRef.current;
@@ -1727,21 +1569,6 @@ function VibeTradingUIContent() {
     }, SIM_TICK_MS);
     return () => clearInterval(id);
   }, [isExecuted, hasSim]);
-
-  /* PUMP = Richacle logo, DUMP = Binance button */
-  const nudgePrice = (dir: 1 | -1) => {
-    const lines = linesRef.current;
-    if (!lines || !isExecuted || closingRef.current || hasClosedRef.current) return;
-    const { entry } = lines;
-    const { tp, sl } = liveLevelsRef.current;
-    const range = (tp > 0 ? Math.abs(tp - entry) : entry * DEF_TP) + (sl > 0 ? Math.abs(entry - sl) : entry * DEF_SL);
-    const size = range * rand(NUDGE_MIN, NUDGE_MAX) * dir;
-    const p = (parseFloat(currentPriceRef.current || "") || entry) + size;
-
-    nudgeRef.current += size; // next ticks keep the move
-    setSimPrice(p);
-    setCurrentPrice(p.toFixed(priceDecimals(entry)));
-  };
 
   /* actions */
   const redirectToUpgrade = () => {
@@ -1863,10 +1690,8 @@ function VibeTradingUIContent() {
   };
 
   return (
-    <>
-      <div className="flex flex-col h-[100dvh] overflow-hidden">
-      <FakeNavbar
-/>
+    <div className="flex flex-col h-[100dvh] overflow-hidden">
+      <FakeNavbar />
       <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans">
         {/* chart (left) + LoginTrade (right on laptop, below the chart on mobile) */}
         <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 relative">
@@ -1931,8 +1756,7 @@ function VibeTradingUIContent() {
           }}
         />
       </div>
-      </div>
-    </>
+    </div>
   );
 }
 
