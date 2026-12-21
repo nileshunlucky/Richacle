@@ -1,14 +1,14 @@
-
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, memo, Suspense } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import QuickTradeDemo, { type QuickLines, type QuickSetup } from "@/components/QuickTradeDemo";
 import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
-import { Info, X, Search, Copy, Loader2, Play, Trash2, Flame, TrendingUp, TrendingDown } from "lucide-react";
+import { Info, X, Search, Copy, Loader2, Play, Trash2, ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import * as LightweightCharts from "lightweight-charts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
 
@@ -41,6 +41,9 @@ const BinanceIcon = ({ className }: { className?: string }) => (
   </svg>
 );
 
+const DEFAULT_INTERVAL = "30s";
+const TIMEFRAMES = ["30s", "1m", "5m", "15m", "1h", "4h", "1d"];
+
 const INTERVAL_SECS: Record<string, number> = {
   "30s": 30,
   "1m": 60,
@@ -50,6 +53,9 @@ const INTERVAL_SECS: Record<string, number> = {
   "4h": 14400,
   "1d": 86400,
 };
+
+const VISIBLE_BARS = 15;
+const FUTURE_BARS = 7;
 
 /* ───────────────────────── GAME MODE TUNING ───────────────────────── */
 
@@ -197,6 +203,43 @@ interface AdvancedChartProps {
   popEvent?: GameEvent | null;
 }
 
+type RawKline = [number, string, string, string, string, string, ...unknown[]];
+
+// Binance futures has no 30s kline, so 1s klines are grouped into 30s candles (gaps filled flat)
+const aggregateKlines = (raw: RawKline[], secs: number): Candle[] => {
+  const out: Candle[] = [];
+  for (const k of raw) {
+    const bucket = Math.floor(k[0] / 1000 / secs) * secs;
+    const o = parseFloat(k[1]);
+    const h = parseFloat(k[2]);
+    const l = parseFloat(k[3]);
+    const c = parseFloat(k[4]);
+    const v = parseFloat(k[5]);
+    const last = out[out.length - 1];
+    if (last && last.time === bucket) {
+      last.high = Math.max(last.high, h);
+      last.low = Math.min(last.low, l);
+      last.close = c;
+      last.volume += v;
+    } else {
+      if (last) {
+        for (let t = last.time + secs; t < bucket; t += secs) {
+          out.push({
+            time: t as LightweightCharts.UTCTimestamp,
+            open: last.close,
+            high: last.close,
+            low: last.close,
+            close: last.close,
+            volume: 0,
+          });
+        }
+      }
+      out.push({ time: bucket as LightweightCharts.UTCTimestamp, open: o, high: h, low: l, close: c, volume: v });
+    }
+  }
+  return out;
+};
+
 /* ───────────────────────── URL SIGNAL ───────────────────────── */
 
 function parseSignal(params: URLSearchParams) {
@@ -221,7 +264,7 @@ function parseSignal(params: URLSearchParams) {
   };
 }
 
-/* ---------------- coin logo + symbol picker ---------------- */
+/* ---------------- coin logo + symbol picker (Dashboard UI) ---------------- */
 
 const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; size?: number }) {
   const [failed, setFailed] = useState(false);
@@ -325,28 +368,26 @@ const SymbolPicker = memo(function SymbolPicker({
       <button
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
-        className={cn(
-          "flex h-8 items-center gap-2 rounded-lg border border-white/10 px-2.5 text-[13px] font-semibold text-white transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-          open ? "bg-[#151518]" : "bg-[#0a0a0c]/90 backdrop-blur-md hover:bg-[#141418]"
-        )}
+        className="flex items-center gap-2 font-semibold text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
       >
-        <CoinLogo key={symbol} base={symbol.split("/")[0]} size={18} />
-        <span>{symbol}</span>
+        <CoinLogo key={symbol} base={symbol.split("/")[0]} size={20} />
+        {symbol}
+        <ChevronDown size={14} className={cn("text-white/50 transition-transform", open && "rotate-180")} />
       </button>
 
       {open && (
-        <div className="absolute top-full left-0 mt-1.5 w-64 bg-[#08080a] border border-white/10 rounded-xl shadow-[0_18px_50px_rgba(0,0,0,0.95)] overflow-hidden">
-          <div className="flex items-center gap-2 px-3 py-3 border-b border-white/[0.06]">
-            <Search size={14} className="text-white/40 shrink-0" />
+        <div className="absolute top-full left-0 mt-2 w-64 bg-[#0d0d0d] rounded-xl shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-2 px-3 py-4">
+            <Search size={15} className="text-white/40" />
             <input
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search coin"
-              className="select-text flex-1 bg-transparent text-sm outline-none text-white placeholder:text-white/30"
+              className="select-text flex-1 bg-transparent outline-none text-white placeholder:text-white/30"
             />
             {query && (
-              <X size={13} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
+              <X size={12} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
             )}
           </div>
 
@@ -366,20 +407,20 @@ const SymbolPicker = memo(function SymbolPicker({
                   setQuery("");
                 }}
                 className={cn(
-                  "w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-left hover:bg-white/[0.05] transition-colors cursor-pointer",
-                  c.symbol === symbol && "bg-white/[0.07]"
+                  "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer",
+                  c.symbol === symbol && "bg-white/5"
                 )}
               >
-                <div className="flex items-center gap-2.5">
-                  <CoinLogo key={c.base} base={c.base} size={24} />
+                <div className="flex items-center gap-3">
+                  <CoinLogo key={c.base} base={c.base} />
                   <div className="flex flex-col">
-                    <span className="text-xs font-semibold text-white">{c.base}</span>
-                    <span className="text-[10px] text-white/35">USDT Perp</span>
+                    <span className="text-sm font-semibold text-white">{c.base}</span>
+                    <span className="text-[10px] text-white/30">USDT Perp</span>
                   </div>
                 </div>
-                <div className="flex flex-col items-end tabular-nums">
-                  <span className="text-xs font-medium text-white">{fmtPrice(c.price)}</span>
-                  <span className={cn("text-[10px] font-semibold", c.change >= 0 ? "text-[#00e701]" : "text-[#ff3b5c]")}>
+                <div className="flex flex-col items-end">
+                  <span className="text-sm text-white">{fmtPrice(c.price)}</span>
+                  <span className={cn("text-[11px] font-medium", c.change >= 0 ? "text-[#00E676]" : "text-[#FF1744]")}>
                     {c.change >= 0 ? "+" : ""}
                     {c.change.toFixed(2)}%
                   </span>
@@ -394,45 +435,28 @@ const SymbolPicker = memo(function SymbolPicker({
 });
 
 /* =====================================================================
-   TRADE BOX  (long / short position drawn on a canvas, draggable TP / SL)
+   TRADE BOX  (Dashboard UI: live Long / Short box drawn on canvas overlay)
    ===================================================================== */
-
-interface Pt {
-  t: number; // unix seconds (can be in the future)
-  p: number; // price
-}
 
 type XY = { x: number; y: number };
 
-interface TradeBoxModel {
-  long: boolean;
-  pts: Pt[]; // [entry, take profit, stop loss]
-  editable: boolean;
-  qty: string;
-  tpPnl: number;
-  slPnl: number;
-  pnl: number | null;
-  executed: boolean;
-  canClose: boolean;
-}
-
-interface TradeBoxInput {
+interface TradeBox {
   side: string;
   entry: number;
   tp: number;
   sl: number;
-  t0: number;
-  t1: number;
+  t0: number; // unix seconds (left edge)
+  t1: number; // unix seconds (right edge, in the future)
   editable: boolean;
+  executed: boolean;
+  canClose: boolean;
   qty: string;
   tpPnl: number;
   slPnl: number;
   pnl: number | null;
-  executed: boolean;
-  canClose: boolean;
 }
 
-const BOX_FONT = '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+const FONT = '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 
 const fmtP = (p: number) => {
   const a = Math.abs(p);
@@ -450,7 +474,7 @@ interface TradeBoxDeps {
   ready: boolean;
   onEdit?: (patch: { tp?: number; sl?: number }) => void;
   onRemove?: () => void;
-  onClose?: () => void;
+  onCloseTrade?: () => void;
 }
 
 function useTradeBox({
@@ -463,14 +487,14 @@ function useTradeBox({
   ready,
   onEdit,
   onRemove,
-  onClose,
+  onCloseTrade,
 }: TradeBoxDeps) {
   const [, force] = useState(0);
-  const boxRef = useRef<TradeBoxModel | null>(null);
+  const boxRef = useRef<TradeBox | null>(null);
   const selectedRef = useRef(false);
   const dirtyRef = useRef(true);
-  const cbRef = useRef({ onEdit, onRemove, onClose });
-  cbRef.current = { onEdit, onRemove, onClose };
+  const cbRef = useRef({ onEdit, onRemove, onCloseTrade });
+  cbRef.current = { onEdit, onRemove, onCloseTrade };
 
   const bump = useCallback(() => {
     dirtyRef.current = true;
@@ -478,38 +502,22 @@ function useTradeBox({
   }, []);
 
   const setTrade = useCallback(
-    (inp: TradeBoxInput | null) => {
+    (inp: TradeBox | null) => {
       const prev = boxRef.current;
+      boxRef.current = inp;
       if (!inp) {
         if (prev) {
-          boxRef.current = null;
           selectedRef.current = false;
           bump();
         }
         return;
       }
-      const next: TradeBoxModel = {
-        long: inp.side.toUpperCase() === "BUY",
-        pts: [
-          { t: inp.t0, p: inp.entry },
-          { t: inp.t1, p: inp.tp },
-          { t: inp.t1, p: inp.sl },
-        ],
-        editable: inp.editable,
-        qty: inp.qty,
-        tpPnl: inp.tpPnl,
-        slPnl: inp.slPnl,
-        pnl: inp.pnl,
-        executed: inp.executed,
-        canClose: inp.canClose,
-      };
-      boxRef.current = next;
       const structural =
         !prev ||
-        prev.long !== next.long ||
-        prev.editable !== next.editable ||
-        prev.executed !== next.executed ||
-        prev.canClose !== next.canClose;
+        prev.side !== inp.side ||
+        prev.editable !== inp.editable ||
+        prev.executed !== inp.executed ||
+        prev.canClose !== inp.canClose;
       if (structural) bump();
       else dirtyRef.current = true;
     },
@@ -525,7 +533,7 @@ function useTradeBox({
     bump();
   }, [bump]);
 
-  const closeTrade = useCallback(() => cbRef.current.onClose?.(), []);
+  const closeTrade = useCallback(() => cbRef.current.onCloseTrade?.(), []);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -538,7 +546,7 @@ function useTradeBox({
 
     container.style.touchAction = "none";
 
-    let drag: { handle: number; moved: boolean; sx: number; sy: number } | null = null;
+    let drag: { handle: 1 | 2; moved: boolean; sx: number; sy: number } | null = null;
     let swallow = false;
 
     const rel = (e: { clientX: number; clientY: number }) => {
@@ -554,59 +562,65 @@ function useTradeBox({
       return { w, h, plotW: w - psw, plotH: h - th };
     };
 
-    const toScreen = (pt: Pt): XY | null => {
+    const toX = (t: number): number | null => {
       const c = candlesRef.current;
       if (!c.length) return null;
-      const lg = (pt.t - c[0].time) / secsRef.current;
+      const lg = (t - c[0].time) / secsRef.current;
       const x = chart.timeScale().logicalToCoordinate(lg as LightweightCharts.Logical);
-      const y = series.priceToCoordinate(pt.p);
-      if (x == null || y == null) return null;
-      return { x: x as number, y: y as number };
+      return x == null ? null : (x as number);
     };
 
-    const screenPts = (b: TradeBoxModel): XY[] | null => {
-      const S: XY[] = [];
-      for (const p of b.pts) {
-        const s = toScreen(p);
-        if (!s) return null;
-        S.push(s);
-      }
-      return S;
+    const toY = (p: number): number | null => {
+      const y = series.priceToCoordinate(p);
+      return y == null ? null : (y as number);
     };
 
-    // only TP / SL move (price only); the entry is the market price
-    const moveHandle = (b: TradeBoxModel, idx: number, raw: number) => {
-      const entry = b.pts[0].p;
-      const abs = Math.abs(entry);
+    const geometry = () => {
+      const b = boxRef.current;
+      if (!b) return null;
+      const x0 = toX(b.t0);
+      const x1 = toX(b.t1);
+      const ye = toY(b.entry);
+      const yt = toY(b.tp);
+      const ys = toY(b.sl);
+      if (x0 == null || x1 == null || ye == null || yt == null || ys == null) return null;
+      return { b, xl: Math.min(x0, x1), wd: Math.abs(x1 - x0), xr: Math.max(x0, x1), ye, yt, ys };
+    };
+
+    const hitBox = (x: number, y: number) => {
+      const g = geometry();
+      if (!g) return false;
+      return (
+        x >= g.xl &&
+        x <= g.xl + g.wd &&
+        y >= Math.min(g.ye, g.yt, g.ys) &&
+        y <= Math.max(g.ye, g.yt, g.ys)
+      );
+    };
+
+    const hitHandle = (x: number, y: number): 1 | 2 | null => {
+      const g = geometry();
+      if (!g || !g.b.editable || !selectedRef.current) return null;
+      if (Math.hypot(x - g.xr, y - g.yt) <= 10) return 1;
+      if (Math.hypot(x - g.xr, y - g.ys) <= 10) return 2;
+      return null;
+    };
+
+    const moveHandle = (handle: 1 | 2, raw: number) => {
+      const b = boxRef.current;
+      if (!b) return;
+      const isBuy = b.side.toUpperCase() === "BUY";
+      const abs = Math.abs(b.entry);
       const decimals =
         abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
       const minStep = Math.pow(10, -decimals);
-      let next = raw;
-      if (idx === 1) next = b.long ? Math.max(entry + minStep, raw) : Math.min(entry - minStep, raw);
-      else next = b.long ? Math.min(entry - minStep, raw) : Math.max(entry + minStep, raw);
+      let next: number;
+      if (handle === 1) next = isBuy ? Math.max(b.entry + minStep, raw) : Math.min(b.entry - minStep, raw);
+      else next = isBuy ? Math.min(b.entry - minStep, raw) : Math.max(b.entry + minStep, raw);
       next = Math.max(minStep, Number(next.toFixed(decimals)));
-      b.pts[idx] = { ...b.pts[idx], p: next };
-      cbRef.current.onEdit?.(idx === 1 ? { tp: next } : { sl: next });
-    };
-
-    /* hit test: 1 / 2 = TP / SL handle, 0 = box body */
-    const hitTest = (x: number, y: number): number | null => {
-      const b = boxRef.current;
-      if (!b) return null;
-      const S = screenPts(b);
-      if (!S) return null;
-      if (selectedRef.current && b.editable) {
-        for (const idx of [1, 2]) {
-          if (Math.hypot(x - S[idx].x, y - S[idx].y) <= 10) return idx;
-        }
-      }
-      const ys = [S[0].y, S[1].y, S[2].y];
-      const inside =
-        x >= Math.min(S[0].x, S[1].x) &&
-        x <= Math.max(S[0].x, S[1].x) &&
-        y >= Math.min(...ys) &&
-        y <= Math.max(...ys);
-      return inside ? 0 : null;
+      if (handle === 1) b.tp = next;
+      else b.sl = next;
+      cbRef.current.onEdit?.(handle === 1 ? { tp: next } : { sl: next });
     };
 
     /* ---- rendering ---- */
@@ -622,9 +636,10 @@ function useTradeBox({
     };
 
     const pill = (text: string, x: number, y: number, bg: string, fg = "#fff", align: "left" | "center" | "right" = "left") => {
-      ctx.font = BOX_FONT;
+      ctx.font = FONT;
       const pad = 7;
-      const bw = ctx.measureText(text).width + pad * 2;
+      const tw = ctx.measureText(text).width;
+      const bw = tw + pad * 2;
       const bh = 20;
       const bx = align === "left" ? x : align === "center" ? x - bw / 2 : x - bw;
       ctx.fillStyle = bg;
@@ -649,83 +664,62 @@ function useTradeBox({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      const b = boxRef.current;
-      if (!b) return;
-      const S = screenPts(b);
-      if (!S) return;
-
-      const [e, t, s] = S;
-      const xl = Math.min(e.x, t.x);
-      const wd = Math.abs(t.x - e.x);
-      const en = b.pts[0].p;
-      const tpP = b.pts[1].p;
-      const slP = b.pts[2].p;
-      const reward = Math.abs(tpP - en);
-      const risk = Math.abs(en - slP);
-      const ratio = risk > 0 ? reward / risk : 0;
-      const pct = (p: number) => `${p >= en ? "+" : ""}${(((p - en) / en) * 100).toFixed(2)}%`;
+      const g = geometry();
+      if (!g) return;
+      const { b, xl, wd, ye, yt, ys } = g;
+      const isLong = b.side.toUpperCase() === "BUY";
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, plotW, plotH);
       ctx.clip();
+
       ctx.setLineDash([]);
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      // gradient TP / SL zones
-      const tpGrad = ctx.createLinearGradient(0, t.y, 0, e.y);
-      tpGrad.addColorStop(0, "rgba(0, 231, 1, 0.22)");
-      tpGrad.addColorStop(1, "rgba(0, 231, 1, 0.04)");
-      ctx.fillStyle = tpGrad;
-      ctx.fillRect(xl, Math.min(e.y, t.y), wd, Math.abs(t.y - e.y));
-
-      const slGrad = ctx.createLinearGradient(0, e.y, 0, s.y);
-      slGrad.addColorStop(0, "rgba(255, 42, 85, 0.04)");
-      slGrad.addColorStop(1, "rgba(255, 42, 85, 0.24)");
-      ctx.fillStyle = slGrad;
-      ctx.fillRect(xl, Math.min(e.y, s.y), wd, Math.abs(s.y - e.y));
+      ctx.fillStyle = "rgba(0,230,118,0.18)";
+      ctx.fillRect(xl, Math.min(ye, yt), wd, Math.abs(yt - ye));
+      ctx.fillStyle = "rgba(255,23,68,0.18)";
+      ctx.fillRect(xl, Math.min(ye, ys), wd, Math.abs(ys - ye));
 
       ctx.lineWidth = 1.5;
-      ctx.shadowBlur = 8;
-      ctx.shadowColor = "rgba(0, 231, 1, 0.7)";
-      ctx.strokeStyle = "#00e701";
-      line({ x: xl, y: t.y }, { x: xl + wd, y: t.y });
-
-      ctx.shadowColor = "rgba(255, 42, 85, 0.7)";
-      ctx.strokeStyle = "#ff3b5c";
-      line({ x: xl, y: s.y }, { x: xl + wd, y: s.y });
-
-      ctx.shadowBlur = 0;
+      ctx.lineCap = "round";
+      ctx.strokeStyle = "#00E676";
+      line({ x: xl, y: yt }, { x: xl + wd, y: yt });
+      ctx.strokeStyle = "#FF1744";
+      line({ x: xl, y: ys }, { x: xl + wd, y: ys });
       ctx.strokeStyle = "rgba(255,255,255,0.75)";
-      line({ x: xl, y: e.y }, { x: xl + wd, y: e.y });
+      line({ x: xl, y: ye }, { x: xl + wd, y: ye });
 
-      if (selectedRef.current && !(drag && drag.moved)) {
+      const isEditing = !!drag && drag.moved;
+      if (selectedRef.current && !isEditing) {
         const mx = xl + wd / 2;
+        const reward = Math.abs(b.tp - b.entry);
+        const risk = Math.abs(b.entry - b.sl);
+        const ratio = risk > 0 ? reward / risk : 0;
+        const pct = (p: number) => `${p >= b.entry ? "+" : ""}${(((p - b.entry) / b.entry) * 100).toFixed(2)}%`;
         const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
-        const sideName = b.long ? "Long" : "Short";
-        pill(`Target ${fmtP(tpP)} (${pct(tpP)})  ${usd(b.tpPnl)}`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,231,1,0.92)", "#000", "center");
-        pill(`Stop ${fmtP(slP)} (${pct(slP)})  ${usd(b.slPnl)}`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,42,85,0.92)", "#fff", "center");
+        const sideName = isLong ? "Long" : "Short";
+
+        pill(`Target ${fmtP(b.tp)} (${pct(b.tp)})  ${usd(b.tpPnl)}`, mx, yt + (yt < ye ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
+        pill(`Stop ${fmtP(b.sl)} (${pct(b.sl)})  ${usd(b.slPnl)}`, mx, ys + (ys < ye ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
         pill(
           `${sideName}  ${b.qty}  R:R ${ratio.toFixed(2)}${b.executed && b.pnl != null ? `  ${usd(b.pnl)}` : ""}`,
           mx,
-          e.y,
-          "#141418",
+          ye,
+          "#1c1c1c",
           "#fff",
           "center"
         );
       }
       ctx.restore();
 
-      // drag handles (TP / SL)
       if (selectedRef.current && b.editable) {
-        for (const idx of [1, 2]) {
+        for (const y of [yt, ys]) {
           ctx.beginPath();
-          ctx.arc(S[idx].x, S[idx].y, 5, 0, Math.PI * 2);
-          ctx.fillStyle = "#0a0a0c";
+          ctx.arc(xl + wd, y, 5, 0, Math.PI * 2);
+          ctx.fillStyle = "#0d0d0d";
           ctx.fill();
           ctx.lineWidth = 2;
-          ctx.strokeStyle = idx === 1 ? "#00e701" : "#ff3b5c";
+          ctx.strokeStyle = "#fff";
           ctx.setLineDash([]);
           ctx.stroke();
         }
@@ -738,26 +732,34 @@ function useTradeBox({
       if (e.pointerType === "mouse" && e.button !== 0) return;
       const { x, y } = rel(e);
       const { plotW, plotH } = dims();
-      if (x > plotW || y > plotH) return; // axes belong to the chart
+      if (x > plotW || y > plotH) return;
 
-      const hit = hitTest(x, y);
-      if (hit == null) {
-        if (selectedRef.current) {
-          selectedRef.current = false;
-          bump();
-        }
+      const handle = hitHandle(x, y);
+      if (handle) {
+        swallow = true;
+        e.preventDefault();
+        e.stopPropagation();
+        drag = { handle, moved: false, sx: x, sy: y };
+        dirtyRef.current = true;
         return;
       }
-      swallow = true;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!selectedRef.current) {
-        selectedRef.current = true;
+
+      if (hitBox(x, y)) {
+        swallow = true;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!selectedRef.current) {
+          selectedRef.current = true;
+          bump();
+        }
+        dirtyRef.current = true;
+        return;
+      }
+
+      if (selectedRef.current) {
+        selectedRef.current = false;
         bump();
       }
-      const b = boxRef.current;
-      if (b && b.editable && hit > 0) drag = { handle: hit, moved: false, sx: x, sy: y };
-      dirtyRef.current = true;
     };
 
     const swallowLegacy = (e: Event) => {
@@ -766,38 +768,44 @@ function useTradeBox({
 
     const onMove = (e: PointerEvent) => {
       const { x, y } = rel(e);
+
       if (drag) {
-        const b = boxRef.current;
-        if (!b) return;
         if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 3) return;
         const price = series.coordinateToPrice(y) as number | null;
         if (price == null) return;
         drag.moved = true;
-        moveHandle(b, drag.handle, price);
+        moveHandle(drag.handle, price);
         dirtyRef.current = true;
         return;
       }
+
       const inside = container.contains(e.target as Node);
-      container.classList.toggle("dt-hover", inside && hitTest(x, y) != null);
+      container.classList.toggle("dt-hover", inside && (hitBox(x, y) || !!hitHandle(x, y)));
     };
 
     const onUp = () => {
       swallow = false;
-      drag = null;
-      dirtyRef.current = true;
+      if (drag) {
+        drag = null;
+        dirtyRef.current = true;
+      }
     };
 
     const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el?.tagName === "INPUT" || el?.tagName === "TEXTAREA" || el?.isContentEditable) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
+
       if (e.key === "Escape" && selectedRef.current) {
         selectedRef.current = false;
         bump();
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selectedRef.current) {
-        e.preventDefault();
-        removeTrade();
+        const b = boxRef.current;
+        if (b && !b.executed) {
+          e.preventDefault();
+          removeTrade();
+        }
       }
     };
 
@@ -808,8 +816,6 @@ function useTradeBox({
     window.addEventListener("pointerup", onUp);
     window.addEventListener("pointercancel", onUp);
     window.addEventListener("keydown", onKey);
-
-    /* ---- render loop (redraws only when something changed) ---- */
 
     let raf = 0;
     let lastSig = "";
@@ -865,37 +871,30 @@ function useTradeBox({
   };
 }
 
-const boxDock =
-  "absolute z-20 inset-x-0 mx-auto w-fit bottom-10 md:inset-x-auto md:mx-0 md:right-16 md:top-3 md:bottom-auto max-w-[calc(100%-1rem)] rounded-xl bg-[#0a0a0c]/95 backdrop-blur-md border border-white/10 shadow-2xl";
+type TradeBoxApi = ReturnType<typeof useTradeBox>;
 
-const TradeBoxBar = memo(function TradeBoxBar({
-  box,
-  onClose,
-  onRemove,
-}: {
-  box: TradeBoxModel | null;
-  onClose: () => void;
-  onRemove: () => void;
-}) {
-  if (!box) return null;
+const TradeBar = memo(function TradeBar({ api }: { api: TradeBoxApi }) {
+  const b = api.selected;
+  if (!b) return null;
+  const isLong = b.side.toUpperCase() === "BUY";
+
   return (
-    <div className={cn(boxDock, "flex items-center gap-1 p-1.5 overflow-x-auto")}>
+    <div className="absolute z-20 inset-x-0 mx-auto w-fit bottom-10 md:bottom-12 max-w-[calc(100%-1rem)] rounded-2xl bg-[#0d0d0d] shadow-2xl flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll">
       <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
-        Bet Position ·{" "}
-        <span className={box.long ? "text-[#00e701]" : "text-[#ff3b5c]"}>{box.long ? "Long" : "Short"}</span>
+        Trade position, {isLong ? "Long" : "Short"}
       </span>
       <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-      {box.executed ? (
+      {b.executed ? (
         <button
-          onClick={onClose}
-          disabled={!box.canClose}
-          className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-bold text-white bg-[#ff3b5c]/15 border border-[#ff3b5c]/30 hover:bg-[#ff3b5c] hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          onClick={api.closeTrade}
+          disabled={!b.canClose}
+          className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-[#FF1744] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          Cash Out
+          Close position
         </button>
       ) : (
         <>
-          {box.editable && (
+          {b.editable && (
             <span className="px-2 shrink-0 text-[11px] text-white/40 whitespace-nowrap hidden sm:inline">
               Drag target or stop to adjust
             </span>
@@ -903,8 +902,8 @@ const TradeBoxBar = memo(function TradeBoxBar({
           <button
             title="Remove (Del)"
             aria-label="Remove trade box"
-            onClick={onRemove}
-            className="flex items-center justify-center w-8 h-8 shrink-0 rounded-lg text-white/60 hover:text-[#ff3b5c] hover:bg-white/10 transition-colors cursor-pointer"
+            onClick={api.removeTrade}
+            className="relative flex items-center justify-center w-8 h-8 shrink-0 rounded-lg text-white/60 hover:text-[#FF1744] hover:bg-zinc-800 transition-colors cursor-pointer"
           >
             <Trash2 size={15} />
           </button>
@@ -914,7 +913,7 @@ const TradeBoxBar = memo(function TradeBoxBar({
   );
 });
 
-/* ───────────────────────── GAME FX (lux lifestyle · Stake-style palette) ───────────────────────── */
+/* ───────────────────────── GAME FX (lambo, rolex, champagne, win screen) ───────────────────────── */
 
 const LUX = {
   lambo: "/lamborgini.jpg",
@@ -950,8 +949,6 @@ const LuxImg = memo(function LuxImg({
   );
 });
 
-/* ---- particles: champagne fountain + confetti burst ---- */
-
 type Particle = {
   x: number;
   y: number;
@@ -963,12 +960,12 @@ type Particle = {
   max: number;
   size: number;
   color: string;
-  shape: 0 | 1 | 2; // 0 confetti, 1 bubble, 2 sparkle
+  shape: 0 | 1 | 2;
   rot: number;
   vr: number;
 };
 
-const FX_COLORS = ["#FFF3B0", "#FFE08A", "#F5C542", "#E0A526", "#FFFFFF", "#00E701"];
+const FX_COLORS = ["#FFF3B0", "#FFE08A", "#F5C542", "#E0A526", "#FFFFFF", "#00E676"];
 
 const ParticleCanvas = memo(function ParticleCanvas({
   mode,
@@ -1128,81 +1125,6 @@ const ParticleCanvas = memo(function ParticleCanvas({
   return <canvas ref={ref} className="pointer-events-none absolute inset-0 h-full w-full" />;
 });
 
-/* ---- simple black timeframe dropdown ---- */
-
-const TimeframeSelect = memo(function TimeframeSelect({
-  value,
-  options,
-  onChange,
-}: {
-  value: string;
-  options: string[];
-  onChange: (v: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: Event) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("touchstart", outside, { passive: true });
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("touchstart", outside);
-    };
-  }, [open]);
-
-  return (
-    <div ref={wrapRef} className="relative pointer-events-auto">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className={cn(
-          "flex h-8 min-w-[44px] items-center justify-center rounded-lg border border-white/10 px-2.5 text-[12px] font-bold text-white transition-colors cursor-pointer",
-          open ? "bg-[#151518]" : "bg-[#0a0a0c]/90 backdrop-blur-md hover:bg-[#141418]"
-        )}
-      >
-        {value}
-      </button>
-
-      <AnimatePresence>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, y: -6, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -6, scale: 0.97 }}
-            transition={{ duration: 0.14 }}
-            className="absolute left-0 top-full z-50 mt-1.5 w-24 overflow-hidden rounded-xl bg-[#08080a] border border-white/10 p-1 shadow-[0_18px_50px_rgba(0,0,0,0.95)]"
-          >
-            {options.map((tf) => (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => {
-                  onChange(tf);
-                  setOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-[12px] font-semibold transition-colors cursor-pointer",
-                  tf === value ? "bg-white/[0.08] text-[#00e701]" : "text-white/60 hover:bg-white/[0.05] hover:text-white"
-                )}
-              >
-                {tf}
-              </button>
-            ))}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-});
-
-/* ---- chart-anchored pops (follow the current candle) ---- */
-
 const POP_SIZE: Record<GameEvent["kind"], { w: number; h: number }> = {
   opportunity: { w: 220, h: 128 },
   open: { w: 200, h: 124 },
@@ -1282,7 +1204,7 @@ function PopCard({ ev }: { ev: GameEvent }) {
   const long = ev.side.toUpperCase() === "BUY";
   const sub = (
     <div className="mt-1 rounded-full bg-black/85 border border-white/10 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-white/80">
-      <span className={long ? "text-[#00e701]" : "text-[#ff3b5c]"}>{long ? "LONG" : "SHORT"}</span> · {ev.symbol}
+      <span className={long ? "text-[#00E676]" : "text-[#FF1744]"}>{long ? "LONG" : "SHORT"}</span> · {ev.symbol}
       {ev.leverage ? ` · ${ev.leverage}x` : ""}
     </div>
   );
@@ -1379,7 +1301,7 @@ function PopCard({ ev }: { ev: GameEvent }) {
         <GoldPill>TARGET {ev.progress ?? 75}% REACHED</GoldPill>
         <div className="mt-1.5 h-1.5 w-32 overflow-hidden rounded-full bg-white/15">
           <motion.div
-            className="h-full rounded-full bg-gradient-to-r from-[#f5c542] to-[#00e701]"
+            className="h-full rounded-full bg-gradient-to-r from-[#f5c542] to-[#00E676]"
             initial={{ width: "40%" }}
             animate={{ width: `${ev.progress ?? 75}%` }}
             transition={{ duration: 0.8, delay: 0.3 }}
@@ -1389,8 +1311,6 @@ function PopCard({ ev }: { ev: GameEvent }) {
     </div>
   );
 }
-
-/* ---- centered Stake-style luxury win screen ---- */
 
 function CountUp({ to, ms = 1200 }: { to: number; ms?: number }) {
   const [v, setV] = useState(0);
@@ -1429,10 +1349,8 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
           exit={{ opacity: 0, transition: { duration: 0.25 } }}
           onClick={onClose}
         >
-          {/* focused central radial spotlight */}
-          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(0,231,1,0.14),rgba(190,14,48,0.12)_34%,transparent_66%)]" />
+          <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,rgba(0,230,118,0.14),rgba(190,14,48,0.12)_34%,transparent_66%)]" />
 
-          {/* centered confetti burst */}
           <ParticleCanvas
             mode="burst"
             seq={win.id}
@@ -1443,12 +1361,10 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
             ]}
           />
 
-          {/* tight centered luxury showcase */}
           <div
             className="relative z-10 flex w-full max-w-[400px] items-center justify-center"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* flanking lifestyle girls tightly tucked around the center card */}
             <motion.div
               className="pointer-events-none absolute -left-12 bottom-0 hidden sm:block opacity-85"
               initial={{ x: -30, opacity: 0 }}
@@ -1472,22 +1388,18 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
               />
             </motion.div>
 
-            {/* Stake-style dark obsidian VIP Win Card */}
             <motion.div
               initial={{ scale: 0.9, y: 16, opacity: 0 }}
               animate={{ scale: 1, y: 0, opacity: 1 }}
               exit={{ scale: 0.94, opacity: 0, transition: { duration: 0.2 } }}
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
-              className="relative w-full overflow-hidden rounded-2xl bg-[#09090b] border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.95),0_0_50px_rgba(0,231,1,0.14)]"
+              className="relative w-full overflow-hidden rounded-2xl bg-[#09090b] border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.95),0_0_50px_rgba(0,230,118,0.14)]"
             >
-              {/* top hairline accent */}
-              <div className="h-[2px] w-full bg-gradient-to-r from-transparent via-[#00e701] to-transparent" />
+              <div className="h-[2px] w-full bg-gradient-to-r from-transparent via-[#00E676] to-transparent" />
 
-              {/* tightly centered luxury banner strip */}
               <div className="relative flex h-24 items-center justify-center overflow-hidden bg-gradient-to-b from-[#141418] to-[#09090b] px-5 pt-3">
                 <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_70%,rgba(245,197,66,0.18),transparent_70%)]" />
 
-                {/* champagne left */}
                 <motion.div
                   className="pointer-events-none z-10 -mr-2"
                   initial={{ scale: 0.5, rotate: 20, opacity: 0 }}
@@ -1497,7 +1409,6 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
                   <LuxImg src={LUX.champagne} emoji="🍾" className="h-14 w-auto drop-shadow-[0_6px_14px_rgba(0,0,0,0.85)]" emojiClass="text-4xl" />
                 </motion.div>
 
-                {/* lambo center */}
                 <motion.div
                   className="pointer-events-none z-20"
                   initial={{ x: -50, scale: 0.9, opacity: 0 }}
@@ -1512,7 +1423,6 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
                   />
                 </motion.div>
 
-                {/* rolex right */}
                 <motion.div
                   className="pointer-events-none z-10 -ml-2"
                   initial={{ scale: 0.5, rotate: -20, opacity: 0 }}
@@ -1523,17 +1433,15 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
                 </motion.div>
               </div>
 
-              {/* central payout core */}
               <div className="flex flex-col items-center px-6 pb-6 pt-2 text-center">
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-[#f5c542]/30 bg-[#f5c542]/10 px-3 py-1 text-[10px] font-extrabold uppercase tracking-[0.22em] text-[#f5c542]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#00e701] shadow-[0_0_8px_#00e701]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#00E676] shadow-[0_0_8px_#00E676]" />
                   {win.tp ? "TAKE PROFIT HIT" : "BIG WIN"}
                 </div>
 
-                {/* bold clean count-up from 0 to TP / PnL amount */}
                 <div className="mt-3 flex items-baseline justify-center gap-1 tabular-nums">
-                  <span className="text-3xl font-black text-[#00e701] sm:text-4xl">+$</span>
-                  <span className="text-5xl font-black tracking-tight text-white sm:text-[56px] leading-none drop-shadow-[0_0_24px_rgba(0,231,1,0.22)]">
+                  <span className="text-3xl font-black text-[#00E676] sm:text-4xl">+$</span>
+                  <span className="text-5xl font-black tracking-tight text-white sm:text-[56px] leading-none drop-shadow-[0_0_24px_rgba(0,230,118,0.22)]">
                     <CountUp to={win.pnl} />
                   </span>
                 </div>
@@ -1542,11 +1450,10 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
                   Realized PnL · USD
                 </div>
 
-                {/* clean single-row Stake-style stats */}
                 <div className="mt-5 grid w-full grid-cols-2 gap-2 rounded-xl bg-black/70 border border-white/[0.06] p-2.5">
                   <div className="flex flex-col items-center rounded-lg bg-white/[0.02] py-2">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-white/40">Multiplier ROI</span>
-                    <span className="mt-0.5 text-sm font-extrabold tabular-nums text-[#00e701]">
+                    <span className="mt-0.5 text-sm font-extrabold tabular-nums text-[#00E676]">
                       +{win.roi.toFixed(1)}%
                     </span>
                   </div>
@@ -1561,7 +1468,7 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
                   onClick={onClose}
                   whileHover={{ scale: 1.015 }}
                   whileTap={{ scale: 0.98 }}
-                  className="mt-4 w-full cursor-pointer rounded-xl bg-[#00e701] py-3 text-sm font-extrabold uppercase tracking-wider text-black shadow-[0_0_24px_rgba(0,231,1,0.3)] transition-colors hover:bg-[#1aff1c]"
+                  className="mt-4 w-full cursor-pointer rounded-xl bg-[#00E676] py-3 text-sm font-extrabold uppercase tracking-wider text-black shadow-[0_0_24px_rgba(0,230,118,0.3)] transition-colors hover:bg-[#1aff8c]"
                 >
                   Collect Payout
                 </motion.button>
@@ -1574,7 +1481,7 @@ function WinOverlay({ win, onClose }: { win: WinEvent | null; onClose: () => voi
   );
 }
 
-/* ───────────────────────── CHART ───────────────────────── */
+/* ───────────────────────── CHART (Dashboard Candles + UI + Pump/Dump Sim + PopCard) ───────────────────────── */
 
 const AdvancedChart = memo(function AdvancedChart({
   tradeLines,
@@ -1597,7 +1504,6 @@ const AdvancedChart = memo(function AdvancedChart({
   const latestTradeLinesRef = useRef<TradeLines | null>(tradeLines);
   latestTradeLinesRef.current = tradeLines;
 
-  // candles currently on screen (real history + live candle + simulated candles), without the empty future bars
   const candlesRef = useRef<Candle[]>([]);
   const lastCandleRef = useRef<Candle | null>(null);
   const simPriceRef = useRef<number | null>(null);
@@ -1610,26 +1516,23 @@ const AdvancedChart = memo(function AdvancedChart({
   } | null>(null);
   const simRunningRef = useRef(false);
   const lastTradeRunningRef = useRef(false);
-  const candleCanvasRef = useRef<HTMLCanvasElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+
   const currentChartTimeRef = useRef<number>(Math.floor(Date.now() / 1000));
   const tradeOpenTimeRef = useRef<number | null>(null);
   const hadTradeLinesRef = useRef(false);
 
   const container = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
-  const [interval, setInterval] = useState("30s");
+  const [interval, setInterval] = useState(DEFAULT_INTERVAL);
   const [isChartReady, setIsChartReady] = useState(false);
-  const [futureCandlesBox] = useState(30);
   const [livePrice, setLivePrice] = useState<number | null>(null);
 
-  const timeframes = ["30s", "1m", "5m", "15m", "1h", "4h", "1d"];
+  const secsRef = useRef(INTERVAL_SECS[interval] || 30);
+  secsRef.current = INTERVAL_SECS[interval] || 30;
 
-  const secsRef = useRef(INTERVAL_SECS[interval] || 900);
-  secsRef.current = INTERVAL_SECS[interval] || 900;
-
-  const box = useTradeBox({
+  const tradeBox = useTradeBox({
     chartRef: chartInstance,
     seriesRef,
     candlesRef,
@@ -1639,9 +1542,9 @@ const AdvancedChart = memo(function AdvancedChart({
     ready: isChartReady,
     onEdit: onTpSlChange,
     onRemove: onRemoveTrade,
-    onClose,
+    onCloseTrade: onClose,
   });
-  const { setTrade } = box;
+  const { setTrade } = tradeBox;
 
   // game pops (new opportunity / position open / target reached) anchored to the current candle
   const [pop, setPop] = useState<GameEvent | null>(null);
@@ -1662,43 +1565,26 @@ const AdvancedChart = memo(function AdvancedChart({
     onIntervalChange?.(interval);
   }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // zoom on the most recent candles, and keep the newest candle in view as the chart moves
-  const showRecent = (n: number) => {
-    chartInstance.current?.timeScale().setVisibleLogicalRange({ from: n - 80, to: n + 16 });
-  };
-  const keepInView = (lastIdx: number) => {
-    const ts = chartInstance.current?.timeScale();
-    const r = ts?.getVisibleLogicalRange();
-    if (!ts || !r) return;
-    const gap = r.to - lastIdx;
-    if (gap < 4) {
-      const shift = 16 - gap;
-      ts.setVisibleLogicalRange({ from: r.from + shift, to: r.to + shift });
-    }
-  };
-
-  // create the chart once (transparent background so the U-shaped dark red gradient shines behind the glowing candles)
+  // create the chart once (identical to Dashboard)
   useEffect(() => {
     if (!container.current) return;
 
     const chart = LightweightCharts.createChart(container.current, {
-      layout: { background: { color: "transparent" }, textColor: "#8E8E98" },
-      grid: { vertLines: { color: "rgba(255,255,255,0.025)" }, horzLines: { color: "rgba(255,255,255,0.025)" } },
+      layout: { background: { color: "#000" }, textColor: "#DDD" },
+      grid: { vertLines: { color: "rgba(255,255,255,0.05)" }, horzLines: { color: "rgba(255,255,255,0.05)" } },
       width: container.current.clientWidth,
       height: container.current.clientHeight,
-      timeScale: { timeVisible: true, secondsVisible: true, borderVisible: false, rightOffset: 6 },
+      timeScale: { timeVisible: true, secondsVisible: true, borderVisible: false },
       rightPriceScale: { borderVisible: false },
     });
 
-    // Native candles kept invisible while auto-scale, price coordinates, crosshair, and pan/zoom stay 100% native
     const candleSeries = chart.addCandlestickSeries({
-      upColor: "rgba(0,0,0,0)",
-      downColor: "rgba(0,0,0,0)",
+      upColor: "#00E676",
+      downColor: "#FF1744",
       borderVisible: false,
-      wickUpColor: "rgba(0,0,0,0)",
-      wickDownColor: "rgba(0,0,0,0)",
-      lastValueVisible: false,
-      priceLineVisible: false,
+      wickUpColor: "#00E676",
+      wickDownColor: "#FF1744",
+      priceLineColor: "#FFFFFF",
     });
 
     chartInstance.current = chart;
@@ -1723,230 +1609,35 @@ const AdvancedChart = memo(function AdvancedChart({
     };
   }, []);
 
-  // Custom 60fps green & red glow dark-gradient candles + live price line/pill
-  useEffect(() => {
-    const chart = chartInstance.current;
-    const series = seriesRef.current;
-    const cont = container.current;
-    const cCanvas = candleCanvasRef.current;
-    if (!isChartReady || !chart || !series || !cont || !cCanvas) return;
-    const ctx = cCanvas.getContext("2d");
-    if (!ctx) return;
+  const keepInView = (lastIdx: number) => {
+    const ts = chartInstance.current?.timeScale();
+    const r = ts?.getVisibleLogicalRange();
+    if (!ts || !r) return;
+    const gap = r.to - lastIdx;
+    if (gap < 3) {
+      const shift = FUTURE_BARS + 1 - gap;
+      ts.setVisibleLogicalRange({ from: r.from + shift, to: r.to + shift });
+    }
+  };
 
-    const roundBox = (x: number, y: number, w: number, h: number, r: number) => {
-      if (r <= 0.5 || w < 4 || h < 4) {
-        ctx.beginPath();
-        ctx.rect(x, y, w, h);
-        return;
-      }
-      const cr = Math.min(r, w / 2, h / 2);
-      ctx.beginPath();
-      ctx.moveTo(x + cr, y);
-      ctx.arcTo(x + w, y, x + w, y + h, cr);
-      ctx.arcTo(x + w, y + h, x, y + h, cr);
-      ctx.arcTo(x, y + h, x, y, cr);
-      ctx.arcTo(x, y, x + w, y, cr);
-      ctx.closePath();
-    };
-
-    const drawCandles = () => {
-      const w = cont.clientWidth;
-      const h = cont.clientHeight;
-      const dpr = window.devicePixelRatio || 1;
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const c = candlesRef.current;
-      if (!c.length) return;
-
-      const psw: number = (chart.priceScale("right") as any).width?.() ?? 56;
-      const th: number = (chart.timeScale() as any).height?.() ?? 26;
-      const plotW = Math.max(0, w - psw);
-      const plotH = Math.max(0, h - th);
-      const lr = chart.timeScale().getVisibleLogicalRange();
-      if (!lr) return;
-
-      const fromIdx = Math.max(0, Math.floor(lr.from) - 1);
-      const toIdx = Math.min(c.length - 1, Math.ceil(lr.to) + 1);
-      if (toIdx < fromIdx) return;
-
-      // Determine bar spacing dynamically from adjacent logical coordinates
-      let dx = 8;
-      for (let i = fromIdx; i < toIdx; i++) {
-        const xa = chart.timeScale().logicalToCoordinate(i as LightweightCharts.Logical);
-        const xb = chart.timeScale().logicalToCoordinate((i + 1) as LightweightCharts.Logical);
-        if (xa != null && xb != null) {
-          dx = Math.max(2, Math.abs((xb as number) - (xa as number)));
-          break;
-        }
-      }
-      const bw = Math.max(1.5, Math.min(24, dx * 0.68));
-      const wickW = Math.max(1, Math.min(2, bw * 0.16));
-
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, 0, plotW, plotH);
-      ctx.clip();
-
-      for (let i = fromIdx; i <= toIdx; i++) {
-        const bar = c[i];
-        const x = chart.timeScale().logicalToCoordinate(i as LightweightCharts.Logical);
-        const yO = series.priceToCoordinate(bar.open);
-        const yH = series.priceToCoordinate(bar.high);
-        const yL = series.priceToCoordinate(bar.low);
-        const yC = series.priceToCoordinate(bar.close);
-        if (x == null || yO == null || yH == null || yL == null || yC == null) continue;
-
-        const cx = x as number;
-        const topY = Math.min(yO as number, yC as number);
-        const botY = Math.max(yO as number, yC as number);
-        const bodyH = Math.max(1.5, botY - topY);
-        const isUp = bar.close >= bar.open;
-        const isLast = i === c.length - 1;
-
-        // Ambient halo behind the live candle
-        if (isLast) {
-          const halo = ctx.createRadialGradient(cx, yC as number, 2, cx, yC as number, Math.max(36, bw * 4));
-          halo.addColorStop(0, isUp ? "rgba(0, 231, 1, 0.28)" : "rgba(255, 42, 85, 0.30)");
-          halo.addColorStop(1, "rgba(0, 0, 0, 0)");
-          ctx.fillStyle = halo;
-          ctx.beginPath();
-          ctx.arc(cx, yC as number, Math.max(36, bw * 4), 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Glowing Wick
-        ctx.save();
-        ctx.lineWidth = wickW;
-        ctx.strokeStyle = isUp ? "rgba(0, 255, 85, 0.72)" : "rgba(255, 48, 92, 0.72)";
-        ctx.shadowColor = isUp ? "rgba(0, 231, 1, 0.75)" : "rgba(255, 42, 85, 0.75)";
-        ctx.shadowBlur = isLast ? 10 : 5;
-        ctx.beginPath();
-        ctx.moveTo(cx, yH as number);
-        ctx.lineTo(cx, yL as number);
-        ctx.stroke();
-        ctx.restore();
-
-        // Dark-core vertical gradient body + neon outer glow
-        const bx = cx - bw / 2;
-        const grad = ctx.createLinearGradient(0, topY, 0, topY + bodyH);
-        if (isUp) {
-          grad.addColorStop(0, "rgba(0, 255, 92, 0.94)");
-          grad.addColorStop(0.35, "rgba(0, 155, 42, 0.42)");
-          grad.addColorStop(1, "rgba(4, 22, 10, 0.94)");
-        } else {
-          grad.addColorStop(0, "rgba(26, 4, 10, 0.94)");
-          grad.addColorStop(0.65, "rgba(205, 18, 56, 0.44)");
-          grad.addColorStop(1, "rgba(255, 42, 85, 0.95)");
-        }
-
-        ctx.save();
-        ctx.shadowColor = isUp ? "rgba(0, 231, 1, 0.55)" : "rgba(255, 42, 85, 0.58)";
-        ctx.shadowBlur = isLast ? 14 : 7;
-        roundBox(bx, topY, bw, bodyH, 2.2);
-        ctx.fillStyle = grad;
-        ctx.fill();
-
-        // Crisp luminous rim
-        ctx.shadowBlur = 0;
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = isUp ? "rgba(0, 255, 95, 0.85)" : "rgba(255, 62, 104, 0.85)";
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Live dashed price guide across the chart
-      const lastBar = c[c.length - 1];
-      const liveY = series.priceToCoordinate(lastBar.close);
-      if (liveY != null && liveY >= 0 && liveY <= plotH) {
-        const isLiveUp = lastBar.close >= lastBar.open;
-        ctx.save();
-        ctx.setLineDash([4, 4]);
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = isLiveUp ? "rgba(0, 231, 1, 0.45)" : "rgba(255, 59, 92, 0.45)";
-        ctx.beginPath();
-        ctx.moveTo(0, liveY as number);
-        ctx.lineTo(plotW, liveY as number);
-        ctx.stroke();
-        ctx.restore();
-      }
-      ctx.restore();
-
-      // Glowing live price badge on the right price axis
-      if (liveY != null && liveY >= 0 && liveY <= plotH) {
-        const isLiveUp = lastBar.close >= lastBar.open;
-        const label = fmtP(lastBar.close);
-        const py = Math.max(11, Math.min(plotH - 11, liveY as number));
-        const badgeW = Math.max(48, psw - 4);
-        const badgeH = 20;
-
-        ctx.save();
-        ctx.shadowColor = isLiveUp ? "rgba(0, 231, 1, 0.55)" : "rgba(255, 42, 85, 0.55)";
-        ctx.shadowBlur = 10;
-        roundBox(plotW + 2, py - badgeH / 2, badgeW, badgeH, 5);
-        ctx.fillStyle = isLiveUp ? "#00e701" : "#ff2a55";
-        ctx.fill();
-        ctx.restore();
-
-        ctx.fillStyle = isLiveUp ? "#000000" : "#ffffff";
-        ctx.font = '700 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(label, plotW + 2 + badgeW / 2, py + 0.5);
-      }
-    };
-
-    let raf = 0;
-    let lastSig = "";
-    const loop = () => {
-      raf = requestAnimationFrame(loop);
-      const w = cont.clientWidth;
-      const h = cont.clientHeight;
-      const dpr = window.devicePixelRatio || 1;
-      if (cCanvas.width !== Math.round(w * dpr) || cCanvas.height !== Math.round(h * dpr)) {
-        cCanvas.width = Math.round(w * dpr);
-        cCanvas.height = Math.round(h * dpr);
-        lastSig = "";
-      }
-      const lr = chart.timeScale().getVisibleLogicalRange();
-      const c = candlesRef.current;
-      const last = c[c.length - 1];
-      const sig = [
-        lr?.from,
-        lr?.to,
-        series.coordinateToPrice(0),
-        series.coordinateToPrice(h),
-        w,
-        h,
-        c.length,
-        last?.time,
-        last?.open,
-        last?.high,
-        last?.low,
-        last?.close,
-      ].join("|");
-      if (sig !== lastSig) {
-        lastSig = sig;
-        drawCandles();
-      }
-    };
-    loop();
-
-    return () => cancelAnimationFrame(raf);
-  }, [isChartReady]);
-
-  // history + real Binance live feed (reloads only when symbol / timeframe changes)
+  // load candles + websocket (Dashboard 30s aggTrade + klines, paused once simulation takes over)
   useEffect(() => {
     if (!isChartReady || !seriesRef.current) return;
 
     let isCurrent = true;
-    const intervalSecs = INTERVAL_SECS[interval] || 900;
-    const binanceSymbol = symbol.replace("/", "").toUpperCase();
-    const is30 = interval === "30s"; // Binance futures has no 30s feed: built from 1m history + live ticks
-    const apiInterval = is30 ? "1m" : interval;
+    let raf = 0;
+    let latestPrice: number | null = null;
 
     simRef.current = null;
     simRunningRef.current = false;
+    lastCandleRef.current = null;
+
+    seriesRef.current.setData([]);
+    candlesRef.current = [];
+
+    const sym = symbol.replace("/", "").toUpperCase();
+    const secs = INTERVAL_SECS[interval] || 30;
+    const is30s = interval === "30s";
 
     if (wsRef.current) {
       wsRef.current.onmessage = null;
@@ -1957,129 +1648,178 @@ const AdvancedChart = memo(function AdvancedChart({
     const restBase = "https://fapi.binance.com/fapi/v1";
     const wsBase = "fstream.binance.com/market";
 
-    type BinanceKline = [number, string, string, string, string, string, number, string, number, string, string, string];
-
     const withFuture = (arr: Candle[]) => {
       const last = arr[arr.length - 1];
-      // empty (whitespace) bars keep room on the right without drawing flat candles
-      const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
-        time: (last.time + intervalSecs * (i + 1)) as LightweightCharts.UTCTimestamp,
+      if (!last) return arr;
+      const future = Array.from({ length: FUTURE_BARS }, (_, i) => ({
+        time: (last.time + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
+        open: last.close,
+        high: last.close,
+        low: last.close,
+        close: last.close,
       }));
       return [...arr, ...future];
     };
 
-    // 30s: split every finished 1m candle into two 30s halves (the open minute stays whole)
-    const splitMinutes = (mins: Candle[]): Candle[] => {
-      const out: Candle[] = [];
-      mins.forEach((c, i) => {
-        if (i === mins.length - 1) {
-          out.push(c);
-          return;
-        }
-        const m = (c.open + c.close) / 2;
-        const up = c.close >= c.open;
-        out.push({
-          time: c.time,
-          open: c.open,
-          close: m,
-          high: up ? Math.max(c.open, m) : c.high,
-          low: up ? c.low : Math.min(c.open, m),
-          volume: c.volume / 2,
-        });
-        out.push({
-          time: (c.time + 30) as LightweightCharts.UTCTimestamp,
-          open: m,
-          close: c.close,
-          high: up ? c.high : Math.max(m, c.close),
-          low: up ? Math.min(m, c.close) : c.low,
-          volume: c.volume / 2,
-        });
-      });
-      return out;
+    const render = () => {
+      if (!isCurrent || !seriesRef.current) return;
+      seriesRef.current.setData(withFuture(candlesRef.current));
     };
 
-    seriesRef.current.setData([]);
-    candlesRef.current = [];
+    const zoom = () => {
+      const len = candlesRef.current.length;
+      if (!len) return;
+      chartInstance.current?.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, len - VISIBLE_BARS),
+        to: len + FUTURE_BARS,
+      });
+    };
 
-    fetch(`${restBase}/klines?symbol=${binanceSymbol}&interval=${apiInterval}&limit=${is30 ? 240 : 300}`)
-      .then((res) => res.json())
-      .then((raw: BinanceKline[]) => {
-        if (!isCurrent || !Array.isArray(raw) || raw.length === 0) return;
+    const pushPrice = (p: number) => {
+      currentChartTimeRef.current = candlesRef.current[candlesRef.current.length - 1]?.time ?? currentChartTimeRef.current;
+      onPriceUpdate(p.toFixed(2));
+      setLivePrice(p);
+    };
 
-        const base: Candle[] = raw.map((c) => ({
-          time: (c[0] / 1000) as LightweightCharts.UTCTimestamp,
-          open: parseFloat(c[1]),
-          high: parseFloat(c[2]),
-          low: parseFloat(c[3]),
-          close: parseFloat(c[4]),
-          volume: parseFloat(c[5]),
-        }));
-        const data = is30 ? splitMinutes(base) : base;
+    /* ---------- 30s: 1s spot klines for history, futures trades for live ---------- */
+    const start30s = async () => {
+      try {
+        const rows: RawKline[] = [];
+        let endTime: number | undefined;
+        for (let page = 0; page < 3; page++) {
+          const url = `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1s&limit=1000${endTime ? `&endTime=${endTime}` : ""}`;
+          const res = await fetch(url);
+          const raw = await res.json();
+          if (!isCurrent) return;
+          if (!Array.isArray(raw) || raw.length === 0) break;
+          rows.unshift(...(raw as RawKline[]));
+          endTime = (raw[0] as RawKline)[0] - 1;
+        }
+        candlesRef.current = aggregateKlines(rows, secs);
+      } catch {
+        candlesRef.current = [];
+      }
+      if (!isCurrent) return;
 
-        if (seriesRef.current) {
-          candlesRef.current = data;
-          lastCandleRef.current = data[data.length - 1];
-          seriesRef.current.setData(withFuture(data));
-          showRecent(data.length);
+      if (candlesRef.current.length) {
+        lastCandleRef.current = candlesRef.current[candlesRef.current.length - 1];
+        render();
+        zoom();
+      }
+
+      const socket = new WebSocket(`wss://${wsBase}/ws/${sym.toLowerCase()}@aggTrade`);
+      wsRef.current = socket;
+
+      const flush = () => {
+        raf = 0;
+        if (!isCurrent) return;
+        if (simPriceRef.current != null || simRef.current) return;
+        render();
+        if (latestPrice !== null) pushPrice(latestPrice);
+      };
+
+      socket.onmessage = (event) => {
+        if (!isCurrent) return;
+        if (simPriceRef.current != null || simRef.current) return;
+
+        const m = JSON.parse(event.data);
+        const p = parseFloat(m.p);
+        const q = parseFloat(m.q);
+        if (!Number.isFinite(p)) return;
+
+        const bucket = Math.floor(m.T / 1000 / secs) * secs;
+        const arr = candlesRef.current;
+        const last = arr[arr.length - 1];
+
+        if (last && last.time === bucket) {
+          last.high = Math.max(last.high, p);
+          last.low = Math.min(last.low, p);
+          last.close = p;
+          last.volume += q;
+        } else {
+          if (last) {
+            for (let t = last.time + secs; t < bucket; t += secs) {
+              arr.push({
+                time: t as LightweightCharts.UTCTimestamp,
+                open: last.close,
+                high: last.close,
+                low: last.close,
+                close: last.close,
+                volume: 0,
+              });
+            }
+          }
+          arr.push({ time: bucket as LightweightCharts.UTCTimestamp, open: p, high: p, low: p, close: p, volume: q });
+          if (arr.length === 1) {
+            render();
+            zoom();
+          }
         }
 
-        const socket = new WebSocket(`wss://${wsBase}/ws/${binanceSymbol.toLowerCase()}@kline_${apiInterval}`);
-        wsRef.current = socket;
+        lastCandleRef.current = arr[arr.length - 1];
+        latestPrice = p;
+        if (!raf) raf = requestAnimationFrame(flush);
+      };
+    };
 
-        socket.onmessage = (event) => {
-          if (!isCurrent) return;
+    /* ---------- other timeframes: normal futures klines + kline stream ---------- */
+    const startKlines = () => {
+      fetch(`${restBase}/klines?symbol=${sym}&interval=${interval}&limit=300`)
+        .then((res) => res.json())
+        .then((raw: RawKline[]) => {
+          if (!isCurrent || !Array.isArray(raw) || raw.length === 0) return;
 
-          const msg = JSON.parse(event.data);
-          const k = msg.k;
-          const close = parseFloat(k.c);
-          let candle: Candle;
-          if (is30) {
-            const bucket = (Math.floor((msg.E ?? Date.now()) / 1000 / 30) * 30) as LightweightCharts.UTCTimestamp;
-            const prev = candlesRef.current[candlesRef.current.length - 1];
-            if (prev && prev.time === bucket) {
-              candle = { ...prev, high: Math.max(prev.high, close), low: Math.min(prev.low, close), close };
-            } else {
-              const open = prev ? prev.close : close;
-              candle = { time: bucket, open, high: Math.max(open, close), low: Math.min(open, close), close, volume: 0 };
-            }
-          } else {
-            candle = {
-              time: (k.t / 1000) as LightweightCharts.UTCTimestamp,
+          candlesRef.current = raw.map((c) => ({
+            time: (c[0] / 1000) as LightweightCharts.UTCTimestamp,
+            open: parseFloat(c[1]),
+            high: parseFloat(c[2]),
+            low: parseFloat(c[3]),
+            close: parseFloat(c[4]),
+            volume: parseFloat(c[5]),
+          }));
+          lastCandleRef.current = candlesRef.current[candlesRef.current.length - 1];
+          render();
+          zoom();
+
+          const socket = new WebSocket(`wss://${wsBase}/ws/${sym.toLowerCase()}@kline_${interval}`);
+          wsRef.current = socket;
+
+          socket.onmessage = (event) => {
+            if (!isCurrent) return;
+            if (simPriceRef.current != null || simRef.current) return;
+
+            const k = JSON.parse(event.data).k;
+            const candleTime = (k.t / 1000) as LightweightCharts.UTCTimestamp;
+            const candle: Candle = {
+              time: candleTime,
               open: parseFloat(k.o),
               high: parseFloat(k.h),
               low: parseFloat(k.l),
-              close,
+              close: parseFloat(k.c),
               volume: parseFloat(k.v),
             };
-          }
-          lastCandleRef.current = candle;
 
-          // once the simulation has taken over, the real feed only keeps lastCandleRef fresh
-          if (simPriceRef.current != null || simRef.current) return;
+            const arr = candlesRef.current;
+            const last = arr[arr.length - 1];
+            if (last && last.time === candleTime) arr[arr.length - 1] = candle;
+            else arr.push(candle);
 
-          onPriceUpdate(close.toFixed(2));
-          currentChartTimeRef.current = candle.time;
-          setLivePrice(close);
+            lastCandleRef.current = candle;
+            render();
+            pushPrice(candle.close);
+          };
+        })
+        .catch(() => {});
+    };
 
-          if (seriesRef.current) {
-            try {
-              const arr = candlesRef.current;
-              const last = arr[arr.length - 1];
-              if (last && last.time === candle.time) arr[arr.length - 1] = candle;
-              else arr.push(candle);
-              seriesRef.current.setData(withFuture(arr));
-              keepInView(arr.length - 1);
-            } catch {
-              console.warn("Socket update skipped: chart re-loading");
-            }
-          }
-        };
-      })
-      .catch((e) => console.error("Chart load error:", e));
+    if (is30s) start30s();
+    else startKlines();
 
     return () => {
       isCurrent = false;
+      if (raf) cancelAnimationFrame(raf);
       if (wsRef.current) {
+        wsRef.current.onmessage = null;
         wsRef.current.close();
         wsRef.current = null;
       }
@@ -2096,7 +1836,7 @@ const AdvancedChart = memo(function AdvancedChart({
     }
     if (!seriesRef.current || !lastCandleRef.current) return;
 
-    const secs = INTERVAL_SECS[interval] || 900;
+    const secs = INTERVAL_SECS[interval] || 30;
 
     if (!simRef.current) {
       const vols = candlesRef.current.slice(-20).map((c) => c.volume);
@@ -2157,12 +1897,16 @@ const AdvancedChart = memo(function AdvancedChart({
     currentChartTimeRef.current = lastTime;
     setLivePrice(simPrice);
 
-    const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
+    const shown = [...real, ...sim.candles.filter(Boolean)];
+    const future = Array.from({ length: FUTURE_BARS }, (_, i) => ({
       time: (lastTime + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
+      open: simPrice,
+      high: simPrice,
+      low: simPrice,
+      close: simPrice,
     }));
 
     try {
-      const shown = [...real, ...sim.candles.filter(Boolean)];
       candlesRef.current = shown;
       seriesRef.current.setData([...shown, ...future]);
       keepInView(shown.length - 1);
@@ -2178,7 +1922,7 @@ const AdvancedChart = memo(function AdvancedChart({
     hadTradeLinesRef.current = !!tradeLines;
   }, [tradeLines]);
 
-  // trade (Quick Trade) -> long / short box with entry, take profit and stop loss
+  // trade (QuickTradeDemo) -> long/short box with entry, TP and SL
   useEffect(() => {
     if (!tradeLines || !Number.isFinite(tradeLines.entry) || tradeLines.entry <= 0) {
       setTrade(null);
@@ -2192,7 +1936,7 @@ const AdvancedChart = memo(function AdvancedChart({
     const sl = valid(tradeLines.sl) ? tradeLines.sl : entry;
     const pnlAt = (target: number) => amount * leverage * (isBuy ? (target - entry) / entry : (entry - target) / entry);
 
-    const secs = INTERVAL_SECS[interval] || 900;
+    const secs = INTERVAL_SECS[interval] || 30;
     const t0 = tradeOpenTimeRef.current ?? currentChartTimeRef.current;
 
     setTrade({
@@ -2201,7 +1945,7 @@ const AdvancedChart = memo(function AdvancedChart({
       tp,
       sl,
       t0,
-      t1: t0 + secs * 12,
+      t1: t0 + secs * FUTURE_BARS,
       editable: canAdjustTpSl,
       executed: isExecuted,
       canClose: !!canClose,
@@ -2212,72 +1956,44 @@ const AdvancedChart = memo(function AdvancedChart({
     });
   }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, setTrade]);
 
-  // Live Gamified Betting HUD computation
-  const liveBetStats = React.useMemo(() => {
-    if (!isExecuted || !tradeLines || livePrice == null) return null;
-    const { entry, side, amount = 0, leverage = 1 } = tradeLines;
-    const isBuy = side.toUpperCase() === "BUY";
-    const move = isBuy ? (livePrice - entry) / entry : (entry - livePrice) / entry;
-    const roi = move * leverage * 100;
-    const pnl = amount * move * leverage;
-    return { pnl, roi, isBuy, leverage };
-  }, [isExecuted, tradeLines, livePrice]);
-
   return (
     <div className="flex-1 min-h-0 w-full bg-black relative overflow-hidden flex flex-col">
-      {/* Aesthetic dark red U-style bottom ambient gradient */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 z-0"
-        style={{
-          background:
-            "radial-gradient(118% 72% at 50% 106%, rgba(195, 14, 46, 0.30) 0%, rgba(115, 6, 26, 0.17) 36%, rgba(30, 2, 10, 0.08) 62%, rgba(0, 0, 0, 0) 86%), radial-gradient(48% 62% at 0% 92%, rgba(165, 10, 38, 0.16) 0%, transparent 72%), radial-gradient(48% 62% at 100% 92%, rgba(165, 10, 38, 0.16) 0%, transparent 72%)",
-        }}
-      />
+      <style>{`
+        .dt-hover, .dt-hover * { cursor: pointer !important; }
+        .dt-noscroll { scrollbar-width: none; }
+        .dt-noscroll::-webkit-scrollbar { display: none; }
+      `}</style>
 
-      {/* Top HUD controls */}
-      <div className="absolute top-0 left-0 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none px-3 py-2.5">
+      {/* Top-left Dashboard HUD controls */}
+      <div className="absolute top-0 left-0 z-20 flex items-center gap-1 pointer-events-none p-2">
         <SymbolPicker symbol={symbol} onSelect={(s) => onSymbolChange?.(s)} disabled={symbolLocked} />
 
-        <TimeframeSelect value={interval} options={timeframes} onChange={setInterval} />
-
-        {/* Gamified Live Market / Active Bet HUD Pill */}
-        {livePrice !== null && (
-          <div className="pointer-events-auto flex h-8 items-center gap-2 rounded-lg border border-white/10 bg-[#0a0a0c]/90 px-2.5 backdrop-blur-md">
-            <span className="h-1.5 w-1.5 rounded-full bg-[#00e701] shadow-[0_0_8px_#00e701] animate-pulse" />
-            <span className="text-[12px] font-bold tabular-nums text-white">${fmtP(livePrice)}</span>
-            {liveBetStats && (
-              <>
-                <span className="h-3.5 w-px bg-white/10" />
-                <span
-                  className={cn(
-                    "inline-flex items-center gap-1 text-[11px] font-extrabold tabular-nums",
-                    liveBetStats.pnl >= 0 ? "text-[#00e701]" : "text-[#ff3b5c]"
-                  )}
+        <div className="pointer-events-auto">
+          <Select value={interval} onValueChange={setInterval}>
+            <SelectTrigger className="border-none bg-transparent p-2 focus:ring-0 focus:ring-offset-0 gap-1 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer outline-none">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent side="top" sideOffset={3} align="start" position="popper" className="text-white border-0">
+              {TIMEFRAMES.map((tf) => (
+                <SelectItem
+                  key={tf}
+                  value={tf}
+                  className="text-[11px] font-semibold focus:text-white cursor-pointer transition-colors"
                 >
-                  {liveBetStats.pnl >= 0 ? <TrendingUp size={12} /> : <TrendingDown size={12} />}
-                  {liveBetStats.pnl >= 0 ? "+" : ""}
-                  ${liveBetStats.pnl.toFixed(2)} ({liveBetStats.roi >= 0 ? "+" : ""}
-                  {liveBetStats.roi.toFixed(1)}%)
-                </span>
-              </>
-            )}
-          </div>
-        )}
+                  {tf.toUpperCase()}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </div>
 
-      <style>{`.dt-hover, .dt-hover * { cursor: pointer !important; }`}</style>
+      <div className="absolute inset-0 h-full w-full" ref={container} />
 
-      {/* Lightweight Charts interaction + axis layer */}
-      <div className="absolute inset-0 z-[1] h-full w-full" ref={container} />
-
-      {/* Green & red glow dark gradient candles layer */}
-      <canvas ref={candleCanvasRef} className="absolute inset-0 z-[2] h-full w-full pointer-events-none" />
-
-      {/* Trade box layer */}
+      {/* trade box layer */}
       <canvas ref={canvasRef} className="absolute inset-0 z-[5] h-full w-full pointer-events-none" />
 
-      <TradeBoxBar box={box.selected} onClose={box.closeTrade} onRemove={box.removeTrade} />
+      <TradeBar api={tradeBox} />
 
       <AnimatePresence>
         {pop && (
@@ -2298,7 +2014,7 @@ const AdvancedChart = memo(function AdvancedChart({
   );
 });
 
-/* ───────────────────────── FAKE NAVBAR ───────────────────────── */
+/* ───────────────────────── FAKE NAVBAR (Dashboard clean dark style + Pump/Dump controls) ───────────────────────── */
 
 function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: () => void }) {
   const [key, setKey] = useState("");
@@ -2333,7 +2049,7 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: -6, scale: 0.98 }}
         transition={{ duration: 0.15 }}
-        className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#08080a] p-4 text-white shadow-2xl border border-white/10"
+        className="absolute right-0 top-full z-50 mt-2 w-[calc(100vw-1.5rem)] max-w-[320px] space-y-3.5 rounded-2xl bg-[#0d0d0d] p-4 text-white shadow-2xl border border-white/10"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -2404,7 +2120,7 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
         <button
           onClick={connect}
           disabled={loading || !key.trim() || !secret.trim()}
-          className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-[#00e701] py-2.5 text-sm font-bold text-black transition-all hover:bg-[#1aff1c] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
+          className="flex w-full cursor-pointer items-center justify-center rounded-lg bg-[#00E676] py-2.5 text-sm font-bold text-black transition-all hover:bg-[#1aff8c] active:scale-[0.98] disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {loading ? <Loader2 size={16} className="animate-spin" /> : "Connect"}
         </button>
@@ -2467,26 +2183,17 @@ function FakeNavbar({
   };
 
   return (
-    <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-3 md:px-12 border-b border-white/[0.07] relative z-30">
+    <nav className="h-14 shrink-0 bg-[#0a0a0a] flex items-center justify-between px-3 md:px-6 border-b border-white/[0.06] relative z-30">
       {/* LOGO = PUMP (only while a trade is open) */}
       <div className="flex items-center gap-2">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
           onClick={() => isExecuted && onPump()}
-          className="h-8 md:h-10 cursor-pointer select-none"
+          className="h-8 md:h-9 cursor-pointer select-none"
           src="/logo.png"
           alt="Richacle"
           draggable={false}
         />
-        {isExecuted && (
-          <button
-            type="button"
-            onClick={onPump}
-            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#00e701]/35 bg-[#00e701]/10 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#00e701] hover:bg-[#00e701]/20 cursor-pointer transition-colors"
-          >
-            <Flame size={11} /> Pump
-          </button>
-        )}
       </div>
 
       <div className="relative">
@@ -2495,16 +2202,14 @@ function FakeNavbar({
             type="button"
             onClick={openDemo}
             aria-label="Watch demo"
-            className={`${navBtnClass} h-8 w-8 border border-white/10 bg-[#0a0a0c] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
+            className={`${navBtnClass} h-8 w-8 bg-white/[0.04] md:h-auto md:w-auto md:px-3 md:py-1.5`}
           >
             <Play size={12} className="fill-white text-white" />
           </button>
 
-          {/* Gamified Stake-style Wallet Balance Pill (editable) */}
-          <div className="flex items-center rounded-full border border-white/10 bg-[#0a0a0c] px-3 py-1 text-sm font-bold text-white tabular-nums shadow-[0_0_20px_rgba(0,231,1,0.08)] sm:text-base">
-            <span className="mr-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#00e701]/15 text-[11px] font-black text-[#00e701]">
-              $
-            </span>
+          {/* Editable paper balance */}
+          <div className="flex items-center rounded-full bg-white/[0.05] px-3 py-1 text-sm font-semibold text-white tabular-nums">
+            <span className="mr-1 text-[#00E676] font-bold">$</span>
             <input
               type="text"
               inputMode="decimal"
@@ -2516,7 +2221,7 @@ function FakeNavbar({
               }}
               onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               style={{ width: `${Math.max(balanceInput.length, 4) + 1}ch` }}
-              className="select-text bg-transparent border-none outline-none focus:ring-0 p-0 text-white font-extrabold"
+              className="select-text bg-transparent border-none outline-none focus:ring-0 p-0 text-white font-semibold"
             />
           </div>
 
@@ -2535,10 +2240,9 @@ function FakeNavbar({
             <button
               type="button"
               onClick={onUpgrade}
-              className="relative hidden sm:inline-flex cursor-pointer items-center justify-center rounded-full border border-[#f5c542]/30 bg-[#f5c542]/10 px-4 py-1.5 text-sm font-semibold text-[#f5c542] transition-colors hover:bg-[#f5c542]/20"
+              className="relative hidden sm:inline-flex cursor-pointer items-center justify-center rounded-full bg-white/[0.06] px-4 py-1.5 text-sm font-medium text-white/90 transition-colors hover:bg-white/10"
             >
-              VIP
-              <span className="ml-1.5 text-xs">🎁</span>
+              Upgrade
             </button>
           )}
 
@@ -2547,7 +2251,7 @@ function FakeNavbar({
             <button
               type="button"
               onClick={onDump}
-              className="inline-flex cursor-pointer items-center justify-center gap-1 rounded-full border border-[#ff2a55]/40 bg-[#ff2a55]/15 px-3 py-1 text-xs font-extrabold uppercase tracking-wider text-[#ff3b5c] transition-colors hover:bg-[#ff2a55] hover:text-white select-none"
+              className="inline-flex cursor-pointer items-center justify-center rounded-full bg-[#FF1744]/15 px-3 py-1.5 text-xs font-semibold text-[#FF1744] transition-colors hover:bg-[#FF1744] hover:text-white select-none"
             >
               Dump
             </button>
@@ -2564,7 +2268,7 @@ function FakeNavbar({
   );
 }
 
-/* ───────────────────────── MAIN PAGE ───────────────────────── */
+/* ───────────────────────── MAIN PAGE (Dashboard Layout + Pump/Dump System) ───────────────────────── */
 
 function VibeTradingUIContent() {
   const searchParams = useSearchParams();
@@ -2581,7 +2285,7 @@ function VibeTradingUIContent() {
   const [email, setEmail] = useState("");
   const [isVerified, setIsVerified] = useState(false);
   const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
-  const [activeTimeframe, setActiveTimeframe] = useState("30s");
+  const [activeTimeframe, setActiveTimeframe] = useState(DEFAULT_INTERVAL);
   const [pendingSetup, setPendingSetup] = useState<QuickSetup | null>(null);
   const [chartTpSl, setChartTpSl] = useState<ExternalTpSl | null>(null);
   const [isWidgetActive, setIsWidgetActive] = useState(false);
@@ -2893,7 +2597,7 @@ function VibeTradingUIContent() {
   };
 
   return (
-    <div className="flex flex-col overflow-hidden h-[100dvh] bg-black">
+    <div className="flex flex-col overflow-hidden h-[100dvh] bg-[#0a0a0a]">
       <FakeNavbar
         balanceInput={balanceInput}
         onBalanceChange={setBalanceInput}
@@ -2906,8 +2610,9 @@ function VibeTradingUIContent() {
 
       <WinOverlay win={win} onClose={closeWin} />
 
-      <div className="flex flex-1 min-h-0 bg-black text-[#d1d1d1] overflow-hidden font-sans select-none">
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+      <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
+        {/* chart (left) + QuickTradeDemo (right on laptop, below the chart on mobile — same as Dashboard) */}
+        <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 relative">
           <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
             <AdvancedChart
               symbol={activeSymbol}
@@ -2934,34 +2639,28 @@ function VibeTradingUIContent() {
             />
           </div>
 
-          {/* Gamified betting slip dock (mobile: docked bottom · md+: floating over the red U-gradient) */}
-          <div className="shrink-0 bg-black md:bg-transparent md:pointer-events-none md:absolute md:inset-x-0 md:bottom-0 md:z-30 md:flex md:shrink md:justify-center md:px-2 md:pb-2.5">
-            <div className="w-full relative overflow-hidden md:pointer-events-auto md:max-w-[400px] md:rounded-2xl md:bg-[#08080b]/95 md:backdrop-blur-xl md:border md:border-white/10 md:shadow-[0_22px_70px_rgba(0,0,0,0.95),0_0_45px_rgba(195,14,46,0.22)] md:[zoom:0.88]">
-              <div className="pointer-events-none hidden md:block h-[1px] w-full bg-gradient-to-r from-transparent via-[#ff2a55]/45 to-transparent" />
-              <QuickTradeDemo
-                email={email}
-                symbol={activeSymbol}
-                timeframe={activeTimeframe}
-                price={currentPrice}
-                balance={balance}
-                isExecuted={isExecuted}
-                isTrading={isTrading}
-                isClosing={isClosing}
-                laptop={false}
-                externalTpSl={chartTpSl}
-                setup={pendingSetup}
-                onSignal={drawQuickSignal}
-                onLinesChange={handleLinesChange}
-                onClear={clearQuickSignal}
-                onTrade={handleAccept}
-                onClose={() => handleCloseOrder(activeSymbol)}
-                onOutOfCredits={() => {
-                  toast("You've run out of credits. Please upgrade your plan.");
-                  redirectToUpgrade();
-                }}
-              />
-            </div>
-          </div>
+          <QuickTradeDemo
+            email={email}
+            symbol={activeSymbol}
+            timeframe={activeTimeframe}
+            price={currentPrice}
+            balance={balance}
+            isExecuted={isExecuted}
+            isTrading={isTrading}
+            isClosing={isClosing}
+            laptop={true}
+            externalTpSl={chartTpSl}
+            setup={pendingSetup}
+            onSignal={drawQuickSignal}
+            onLinesChange={handleLinesChange}
+            onClear={clearQuickSignal}
+            onTrade={handleAccept}
+            onClose={() => handleCloseOrder(activeSymbol)}
+            onOutOfCredits={() => {
+              toast("You've run out of credits. Please upgrade your plan.");
+              redirectToUpgrade();
+            }}
+          />
         </div>
 
         <style
@@ -2969,7 +2668,7 @@ function VibeTradingUIContent() {
             __html: `
           .custom-scrollbar::-webkit-scrollbar { width: 4px; }
           .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
-          .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.08); border-radius: 10px; }
+          .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.05); border-radius: 10px; }
           input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
         `,
           }}
