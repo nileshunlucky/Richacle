@@ -1,154 +1,200 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { ChevronDown, LoaderCircle, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 type Side = "BUY" | "SELL";
 
 export interface QuickLines {
   entry: number;
-  tp: number;
-  sl: number;
+  tp: number; // 0 = not used
+  sl: number; // 0 = not used
   side: string;
   amount?: number;
   leverage?: number;
+  confidence?: number; // only set for AI signals
+  reason?: string; // only set for AI signals
 }
 
-export interface QuickSetup {
-  symbol: string;
-  side: string;
-  tp: number;
-  sl: number;
-  leverage?: number;
-  amount?: number;
-  entry?: number;
-  seq: number;
-}
-
-export interface ExternalTpSl {
-  tp?: string;
-  sl?: string;
-  seq: number;
-}
-
-interface Props {
-  email: string; // for the real AI call
+interface QuickTradeProps {
+  email: string;
   symbol: string;
   timeframe: string;
   price: string | null;
-  balance: number; // fake paper balance from the nav bar
   isExecuted: boolean;
   isTrading: boolean;
   isClosing: boolean;
-  /** Laptop layout: 300px side panel, leverage / TP / SL always visible.
-  - When omitted, falls back to a (min-width: 768px) media query. */
-  laptop?: boolean;
-  setup?: QuickSetup | null;
-  externalTpSl?: ExternalTpSl | null; // TP/SL dragged on the chart
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
   onClear: () => void;
-  onChart?: (chart: any) => void; // AI chart payload (indicators + drawings)
-  chartActive?: boolean; // false when the trade box was removed from the chart
+  onChart?: (chart: any) => void;   // AI chart payload from /api/scalp
+  chartActive?: boolean;            // false when the trade box was removed from the chart
+  demoBalance?: number;             // paper balance: skips the Binance balance request
   onTrade: (p: {
     symbol: string;
     side: string;
     leverage: string;
     amount: string;
-    tp: string;
-    sl: string;
     entry: number;
   }) => Promise<number | boolean | void>;
   onClose: () => void;
-  onOutOfCredits: () => void; // AI returned 403
+  onOutOfCredits: () => void;
+  setup?: {
+    symbol: string;
+    side: string;
+    tp: number;
+    sl: number;
+    leverage?: number;
+    entry?: number;
+    seq: number;
+  } | null;
 }
 
 const API = "https://api.richacle.com";
 const MIN_NOTIONAL = 100;
-const MIN_TARGET = 101;
+const MIN_TARGET = 100;
 const MAX_SHARE = 0.95;
 const MAX_LEV = 125;
-const LEV_MARKS = [1, 25, 50, 75, 100, 125];
-const RR = 3;
-
-const SL_PCT: Record<string, number> = {
-  "1m": 0.002,
-  "5m": 0.003,
-  "15m": 0.005,
-  "1h": 0.01,
-  "4h": 0.02,
-  "1d": 0.04,
-};
+const LEV_OPTIONS = Array.from({ length: MAX_LEV }, (_, i) => i + 1);
+const WHEEL_ITEM_H = 44; // matches h-11 (44px) amount input
 
 const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 const num = (v: string) => {
   const x = parseFloat(v);
   return Number.isFinite(x) ? x : 0;
 };
-const fmt = (x: number) => String(Number(x.toFixed(x >= 1000 ? 2 : x >= 1 ? 4 : 8)));
 const fmtPrice = (p: number) => {
   const d = p >= 100 ? 2 : p >= 1 ? 3 : p >= 0.1 ? 4 : 6;
   return p.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 };
 const fmtMoney = (v: number) =>
   v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const capOf = (avail: number) => Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100);
 
-export default function QuickTradeDemo({
+/* ---------------- Smooth, zero-lag 1-125x scroll picker ---------------- */
+function LeverageWheel({
+  value,
+  onChange,
+  disabled,
+  wheelRef,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  disabled?: boolean;
+  wheelRef?: React.RefObject<HTMLDivElement | null>;
+}) {
+  const localRef = useRef<HTMLDivElement>(null);
+  const ref = wheelRef ?? localRef;
+  const rafRef = useRef<number | null>(null);
+  const isScrollingFromUser = useRef(false);
+  const scrollEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep scroll position in sync when leverage changes programmatically (auto-fix / setup)
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || isScrollingFromUser.current) return;
+    const targetTop = (Math.min(MAX_LEV, Math.max(1, value)) - 1) * WHEEL_ITEM_H;
+    if (Math.abs(el.scrollTop - targetTop) > 1) {
+      el.scrollTo({ top: targetTop, behavior: "smooth" });
+    }
+  }, [value, ref]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    };
+  }, []);
+
+  const handleScroll = () => {
+    const el = ref.current;
+    if (!el || disabled) return;
+
+    isScrollingFromUser.current = true;
+    if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    scrollEndTimer.current = setTimeout(() => {
+      isScrollingFromUser.current = false;
+    }, 150);
+
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const idx = Math.round(el.scrollTop / WHEEL_ITEM_H);
+      const next = Math.min(MAX_LEV, Math.max(1, idx + 1));
+      if (next !== value) onChange(next);
+    });
+  };
+
+  return (
+    <div
+      className={cn(
+        "relative h-11 w-[78px] shrink-0 rounded-xl bg-zinc-900/85 overflow-hidden",
+        disabled && "opacity-50 pointer-events-none"
+      )}
+    >
+      {/* Top/bottom fade + subtle up/down scroll hints */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-3.5 bg-gradient-to-b from-zinc-950/90 to-transparent flex items-start justify-center pt-0.5 z-10">
+        <ChevronUp size={10} className="text-zinc-500/80" strokeWidth={2.5} />
+      </div>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-3.5 bg-gradient-to-t from-zinc-950/90 to-transparent flex items-end justify-center pb-0.5 z-10">
+        <ChevronDown size={10} className="text-zinc-500/80" strokeWidth={2.5} />
+      </div>
+
+      <div
+        ref={ref}
+        onScroll={handleScroll}
+        aria-label="Leverage (scroll up or down 1x to 125x)"
+        title="Scroll up or down (1x–125x)"
+        className="h-full w-full overflow-y-scroll snap-y snap-mandatory scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden overscroll-contain touch-pan-y"
+        style={{ WebkitOverflowScrolling: "touch" }}
+      >
+        {LEV_OPTIONS.map((v) => (
+          <div
+            key={v}
+            className="h-11 w-full snap-center flex items-center justify-center text-base font-semibold tabular-nums text-zinc-100"
+          >
+            {v}x
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function QuickTrade({
   email,
   symbol,
   timeframe,
   price,
-  balance,
   isExecuted,
   isTrading,
   isClosing,
-  laptop,
-  setup,
-  externalTpSl,
   onSignal,
   onLinesChange,
   onClear,
-  onChart,
-  chartActive = true,
   onTrade,
   onClose,
   onOutOfCredits,
-}: Props) {
+  setup,
+  onChart,
+  chartActive = true,
+  demoBalance,
+}: QuickTradeProps) {
   const [side, setSide] = useState<Side>("BUY");
   const [amount, setAmount] = useState("");
   const [leverage, setLeverage] = useState(1);
+  const [balance, setBalance] = useState<number | null>(demoBalance ?? null);
 
-  const [tp, setTp] = useState("");
-  const [sl, setSl] = useState("");
-  const [mode, setMode] = useState<"auto" | "custom">("auto");
-
-  const [open, setOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [drawn, setDrawn] = useState(false);
   const [entry, setEntry] = useState(0);
-  const [note, setNote] = useState<{ side: Side; reason: string; basis: string; confidence: number } | null>(null);
-  const [why, setWhy] = useState(false);
-
-  // laptop: leverage / TP / SL always visible. mobile: toggle.
-  // The page passes `laptop` explicitly; the media query is only a fallback when it is not passed.
-  const [mqDesktop, setMqDesktop] = useState(false);
-  useEffect(() => {
-    if (laptop !== undefined) return;
-    const mq = window.matchMedia("(min-width: 768px)");
-    const f = () => setMqDesktop(mq.matches);
-    f();
-    mq.addEventListener("change", f);
-    return () => mq.removeEventListener("change", f);
-  }, [laptop]);
-  const isDesktop = laptop ?? mqDesktop;
-  const expanded = open || isDesktop;
+  const [aiEntry, setAiEntry] = useState(0); // > 0 while an AI signal is shown (fixed entry)
 
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
-  const lastExtSeqRef = useRef(0);
+  const symbolRef = useRef(symbol);
+  const wheelRef = useRef<HTMLDivElement>(null);
+  symbolRef.current = symbol;
 
   const live = parseFloat(price || "") || 0;
   const locked = isExecuted || isTrading || isClosing;
@@ -161,87 +207,91 @@ export default function QuickTradeDemo({
   const minMarginAtLev = Math.ceil((MIN_TARGET / lev) * 100) / 100;
   const minPossibleMargin = Math.ceil((MIN_TARGET / MAX_LEV) * 100) / 100;
 
-  const hasBalance = balance > 0;
-  const maxAffordable = capOf(balance);
-  const trulyInsufficient = hasBalance && maxAffordable * MAX_LEV < MIN_NOTIONAL;
-  const exceedsBalance = amt > balance + 1e-9;
+  const hasConnectedBalance = balance !== null && balance > 0;
+  const maxAffordable =
+    balance !== null ? Math.max(0, Math.floor(balance * MAX_SHARE * 100) / 100) : null;
+  const trulyInsufficientBalance =
+    maxAffordable !== null && maxAffordable * MAX_LEV < MIN_NOTIONAL;
+
+  const exceedsBalance = balance !== null && amt > balance + 1e-9;
   const lowNotional = notional < MIN_NOTIONAL;
-  const hasTpSl = num(tp) > 0 && num(sl) > 0;
+  const activeEntry = aiEntry || (!locked && live > 0 ? live : entry || live);
 
-  const activeEntry = !locked && live > 0 ? live : entry || live;
+  const buildAutoSetup = (avail: number | null): { nextAmt: string; nextLev: number } => {
+    const capMargin =
+      avail !== null ? Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100) : null;
+    if (capMargin !== null && capMargin <= 0) return { nextAmt: "", nextLev: 1 };
 
-  const fixLev: number | null =
-    amt > 0 && !exceedsBalance && lowNotional
-      ? (() => {
-          const needed = Math.ceil(MIN_TARGET / amt);
-          return needed >= 1 && needed <= MAX_LEV && needed !== lev ? needed : null;
-        })()
-      : null;
-
-  const canFix = hasBalance && !trulyInsufficient && (exceedsBalance || fixLev !== null || lowNotional);
-  const canTrade = isExecuted || (!locked && hasBalance && !lowNotional && !exceedsBalance && hasTpSl);
-  const levPct = ((lev - 1) / (MAX_LEV - 1)) * 100;
-
-  /* ---------- amount + leverage helpers ---------- */
-  const buildAutoSetup = (avail: number): { nextAmt: string; nextLev: number } => {
-    const cap = capOf(avail);
-    if (cap <= 0) return { nextAmt: "", nextLev: 1 };
-    const targetMargin = Math.min(MIN_TARGET, cap);
-    const nextLev = Math.min(MAX_LEV, Math.max(1, Math.ceil(MIN_TARGET / Math.max(targetMargin, 0.01))));
-    let nextAmt = targetMargin;
-    if (nextAmt * nextLev < MIN_TARGET) {
-      nextAmt = Math.min(cap, Math.ceil((MIN_TARGET / nextLev) * 100) / 100);
+    if (capMargin !== null) {
+      const targetMargin = Math.min(MIN_TARGET, capMargin);
+      const neededLev = Math.ceil(MIN_TARGET / Math.max(targetMargin, 0.01));
+      const nextLev = Math.min(MAX_LEV, Math.max(1, neededLev));
+      let nextAmt = targetMargin;
+      if (nextAmt * nextLev < MIN_TARGET) {
+        nextAmt = Math.min(capMargin, Math.ceil((MIN_TARGET / nextLev) * 100) / 100);
+      }
+      return { nextAmt: String(Number(nextAmt.toFixed(2))), nextLev };
     }
-    return { nextAmt: String(Number(nextAmt.toFixed(2))), nextLev };
+    return { nextAmt: String(MIN_TARGET), nextLev: 1 };
   };
 
-  const applyMinWithLeverage = (currentAmt: number, avail: number) => {
-    const cap = capOf(avail);
-    if (cap <= 0) {
+  const applyMinWithLeverage = (currentAmt: number, avail: number | null) => {
+    const capMargin =
+      avail !== null ? Math.max(0, Math.floor(avail * MAX_SHARE * 100) / 100) : null;
+    if (capMargin !== null && capMargin <= 0) {
       setAmount("");
       return;
     }
-    const usableAmt = currentAmt > cap ? cap : currentAmt > 0 ? currentAmt : Math.min(MIN_TARGET, cap);
-    const nextLev = Math.min(MAX_LEV, Math.max(1, Math.ceil(MIN_TARGET / Math.max(usableAmt, 0.01))));
+
+    const usableAmt =
+      capMargin !== null && currentAmt > capMargin
+        ? capMargin
+        : currentAmt > 0
+        ? currentAmt
+        : capMargin !== null
+        ? Math.min(MIN_TARGET, capMargin)
+        : MIN_TARGET;
+
+    const neededLev = Math.ceil(MIN_TARGET / Math.max(usableAmt, 0.01));
+    const nextLev = Math.min(MAX_LEV, Math.max(1, neededLev));
+
     let nextAmt = usableAmt;
     if (nextAmt * nextLev < MIN_TARGET) {
-      nextAmt = Math.min(Math.ceil((MIN_TARGET / nextLev) * 100) / 100, cap);
+      const targetAmt = Math.ceil((MIN_TARGET / nextLev) * 100) / 100;
+      nextAmt = capMargin !== null ? Math.min(targetAmt, capMargin) : targetAmt;
     }
+
     setLeverage(nextLev);
     setAmount(String(Number(nextAmt.toFixed(2))));
   };
 
-  const handleAutoFix = () => {
-    if (!hasBalance || trulyInsufficient) return;
-    if (exceedsBalance) {
-      applyMinWithLeverage(maxAffordable, balance);
-      return;
-    }
-    if (fixLev !== null) {
-      setLeverage(fixLev);
-      return;
-    }
-    applyMinWithLeverage(amt, balance);
-  };
-
-  /* ---------- auto-fix before ever showing an error ---------- */
+  /* ---------------- auto-fix margin/leverage ---------------- */
   useEffect(() => {
-    if (locked || !hasBalance || trulyInsufficient) return;
-    if (exceedsBalance && maxAffordable > 0) {
+    if (locked || !hasConnectedBalance || trulyInsufficientBalance) return;
+    if (exceedsBalance && maxAffordable !== null && maxAffordable > 0) {
       applyMinWithLeverage(maxAffordable, balance);
       return;
     }
     if (amt > 0 && lowNotional) {
       const neededLev = Math.ceil(MIN_TARGET / amt);
       if (neededLev >= 1 && neededLev <= MAX_LEV) setLeverage(neededLev);
-      else if (maxAffordable > 0) applyMinWithLeverage(maxAffordable, balance);
+      else if (maxAffordable !== null && maxAffordable > 0) {
+        applyMinWithLeverage(maxAffordable, balance);
+      }
     }
-  }, [amt, lev, balance, hasBalance, trulyInsufficient, exceedsBalance, lowNotional, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [amt, lev, balance, hasConnectedBalance, trulyInsufficientBalance, exceedsBalance, lowNotional, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- first load / balance change ---------- */
+  /* ---------------- initial auto-setup ---------------- */
   useEffect(() => {
     if (locked) return;
-    if (!autoSetupDoneRef.current) {
+    if (!autoSetupDoneRef.current && balance === null) {
+      autoSetupDoneRef.current = true;
+      const { nextAmt, nextLev } = buildAutoSetup(null);
+      setLeverage(nextLev);
+      setAmount(nextAmt);
+      return;
+    }
+    if (balance !== null && balance > 0 && !autoSetupDoneRef.current) {
       const { nextAmt, nextLev } = buildAutoSetup(balance);
       autoSetupDoneRef.current = true;
       setLeverage(nextLev);
@@ -249,23 +299,49 @@ export default function QuickTradeDemo({
     }
   }, [balance, locked]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- default 1:3 TP/SL + live entry sync ---------- */
+  /* ---------------- real Binance / demo balance ---------------- */
   useEffect(() => {
-    if (locked || !live) return;
+    if (demoBalance !== undefined) {
+      setBalance(demoBalance);
+      return;
+    }
+    if (!email) {
+      setBalance(null);
+      return;
+    }
+    let alive = true;
+    (async () => {
+      try {
+        const fd = new FormData();
+        fd.append("email", email);
+        const res = await fetch(`${API}/api/balance`, { method: "POST", body: fd });
+        const json = await res.json();
+        if (!alive) return;
+        if (res.ok && json && json.available_balance !== undefined && json.available_balance !== null) {
+          const parsed = Number(json.available_balance);
+          setBalance(Number.isFinite(parsed) ? parsed : 0);
+        } else {
+          setBalance(0);
+        }
+      } catch {
+        if (alive) setBalance(0);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [email, isExecuted, demoBalance]);
+
+  /* ---------------- entry follows the live price (not for AI signals) ---------------- */
+  useEffect(() => {
+    if (locked || !live || aiEntry) return;
     setEntry(live);
     if (drawn) onLinesChange({ entry: live });
-    if (mode !== "auto") return;
-    const risk = live * (SL_PCT[timeframe] ?? 0.005);
-    setSl(fmt(isBuy ? live - risk : live + risk));
-    setTp(fmt(isBuy ? live + RR * risk : live - RR * risk));
-  }, [live, side, timeframe, mode, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live, locked, aiEntry]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- resets ---------- */
   const resetSignal = () => {
-    setNote(null);
-    setWhy(false);
     setDrawn(false);
-    setMode("auto");
+    setAiEntry(0);
   };
 
   const prevSymbol = useRef(symbol);
@@ -277,57 +353,17 @@ export default function QuickTradeDemo({
     resetSignal();
   }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- "Set up trade" from the chat (must stay AFTER the symbol effect) ---------- */
   useEffect(() => {
     if (!setup || locked) return;
     const next: Side = String(setup.side).toUpperCase() === "SELL" ? "SELL" : "BUY";
     const entryPx = live > 0 ? live : setup.entry || 0;
-    const nextLev = setup.leverage ? Math.min(MAX_LEV, Math.max(1, Math.round(setup.leverage))) : lev;
-
-    let nextAmt = amt;
-    if (setup.amount && setup.amount > 0) {
-      const a = hasBalance ? Math.min(setup.amount, maxAffordable) : setup.amount;
-      nextAmt = Number(a.toFixed(2));
-      setAmount(String(nextAmt));
-    }
-
+    setAiEntry(0);
     setSide(next);
-    setTp(fmt(setup.tp));
-    setSl(fmt(setup.sl));
-    setLeverage(nextLev);
-    setMode("custom");
+    if (setup.leverage) setLeverage(Math.min(MAX_LEV, Math.max(1, Math.round(setup.leverage))));
     setEntry(entryPx);
     setDrawn(true);
-    setWhy(false);
-    onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: nextAmt, leverage: nextLev });
+    onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: lev });
   }, [setup?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  /* ---------- TP / SL dragged on the chart → update the inputs ----------
-     The page already updated the chart lines, so we only sync the input fields here.
-     No onLinesChange call, which avoids a feedback loop. */
-  useEffect(() => {
-    if (!externalTpSl) {
-      lastExtSeqRef.current = 0; // page cleared it → next drag session starts at seq 1 again
-      return;
-    }
-    if (locked || externalTpSl.seq === lastExtSeqRef.current) return;
-    lastExtSeqRef.current = externalTpSl.seq;
-
-    if (externalTpSl.tp !== undefined) {
-      const n = parseFloat(externalTpSl.tp);
-      if (Number.isFinite(n) && n > 0) setTp(fmt(n));
-    }
-    if (externalTpSl.sl !== undefined) {
-      const n = parseFloat(externalTpSl.sl);
-      if (Number.isFinite(n) && n > 0) setSl(fmt(n));
-    }
-    setMode("custom"); // stop the auto 1:3 logic from overwriting the dragged values
-  }, [externalTpSl, locked]);
-
-  // trade box was removed from the chart (trash / Del): drop the pending signal here too
-  useEffect(() => {
-    if (!chartActive && drawn && !locked) resetSignal();
-  }, [chartActive]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const wasExecuted = useRef(false);
   useEffect(() => {
@@ -335,16 +371,21 @@ export default function QuickTradeDemo({
     wasExecuted.current = isExecuted;
   }, [isExecuted]);
 
+  // trade box was removed from the chart (trash / Del): drop the pending signal here too
+  useEffect(() => {
+    if (!chartActive && drawn && !locked) resetSignal();
+  }, [chartActive]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!drawn || locked) return;
     onLinesChange({ amount: amt, leverage: lev });
   }, [amt, lev]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ---------- actions ---------- */
-  // REAL AI signal (same /api/scalp call as the real QuickTrade). Execution stays fake.
+  /* ---------------- actions ---------------- */
   const getSignal = async () => {
     if (!email || aiLoading || locked) return;
     setAiLoading(true);
+    const askedSymbol = symbol;
     try {
       const fd = new FormData();
       fd.append("email", email);
@@ -356,28 +397,32 @@ export default function QuickTradeDemo({
       const json = await res.json().catch(() => ({}));
       if (res.status === 403) return onOutOfCredits();
       if (!res.ok) throw new Error(json.detail || "Couldn't get a signal. Try again.");
+      if (symbolRef.current !== askedSymbol) return; // coin changed while waiting
 
       const d = json.trade_data;
-      const next: Side = d.side === "SELL" ? "SELL" : "BUY";
-      const liveEntry = live > 0 ? live : Number(d.entry_price) || 0;
-
-      // keep the AI's TP/SL distance, anchored to the current (simulated) price
-      const rawEntry = Number(d.entry_price) || liveEntry;
-      const tpOffset = rawEntry > 0 ? Number(d.tp) - rawEntry : 0;
-      const slOffset = rawEntry > 0 ? Number(d.sl) - rawEntry : 0;
-      const nextTp = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + tpOffset)) : Number(d.tp);
-      const nextSl = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + slOffset)) : Number(d.sl);
+      const next: Side = String(d?.side).toUpperCase() === "SELL" ? "SELL" : "BUY";
+      const signalEntry = Number(d?.entry_price) || live;
+      const nextTp = Number(d?.tp);
+      const nextSl = Number(d?.sl);
+      if (!(signalEntry > 0) || !(nextTp > 0) || !(nextSl > 0)) {
+        throw new Error("The signal was incomplete. Try again.");
+      }
 
       setSide(next);
-      setTp(fmt(nextTp));
-      setSl(fmt(nextSl));
-      setMode("custom");
-      setEntry(liveEntry);
+      setEntry(signalEntry);
+      setAiEntry(signalEntry);
       setDrawn(true);
-      setWhy(false);
-      setNote({ side: next, reason: d.reason, basis: d.basis, confidence: d.confidence });
-      onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
-      onChart?.(d?.chart ?? json?.chart);
+      onSignal({
+        entry: signalEntry,
+        tp: nextTp,
+        sl: nextSl,
+        side: next,
+        amount: amt,
+        leverage: lev,
+        confidence: Number(d.confidence) || 0,
+        reason: String(d.reason ?? ""),
+      });
+      onChart?.(d.chart);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't get a signal. Try again.");
     } finally {
@@ -388,32 +433,16 @@ export default function QuickTradeDemo({
   const switchSide = (next: Side) => {
     if (next === side || locked) return;
     setSide(next);
-    if (mode === "auto") return;
-
-    const ref = activeEntry;
-    const t = num(tp);
-    const s = num(sl);
-    const nt = t > 0 && ref > 0 ? Number(fmt(2 * ref - t)) : t;
-    const ns = s > 0 && ref > 0 ? Number(fmt(2 * ref - s)) : s;
-    if (t > 0) setTp(fmt(nt));
-    if (s > 0) setSl(fmt(ns));
-    if (drawn) onLinesChange({ side: next, entry: ref, tp: nt, sl: ns });
-  };
-
-  const editLevel = (kind: "tp" | "sl", v: string) => {
-    kind === "tp" ? setTp(v) : setSl(v);
-    setMode("custom");
-    const n = parseFloat(v);
-    if (drawn && Number.isFinite(n) && n > 0) onLinesChange({ [kind]: n });
-  };
-
-  const clearSignal = () => {
-    onClear();
-    resetSignal();
+    // flipping the side discards any signal: entry follows the market, no suggested TP / SL
+    setAiEntry(0);
+    if (drawn) {
+      onLinesChange({ side: next, entry: live || activeEntry, tp: 0, sl: 0, confidence: undefined, reason: undefined });
+    }
   };
 
   const trade = async () => {
     if (tradeInFlightRef.current) return;
+
     if (isExecuted) {
       tradeInFlightRef.current = true;
       try {
@@ -423,17 +452,33 @@ export default function QuickTradeDemo({
       }
       return;
     }
-    if (!canTrade) return;
 
-    if (!(amt > 0)) return void toast("Enter an amount");
-    if (!hasBalance) return void toast("Add funds to trade");
-    if (exceedsBalance) return void toast(`Insufficient balance. Available: $${fmtMoney(balance)}`);
-    if (notional < MIN_NOTIONAL) {
-      return void toast(`Position is $${notional.toFixed(2)}. Minimum is $${MIN_NOTIONAL}. Raise leverage or amount.`);
+    // Show connection / balance / TP-SL messages only when placing an order
+    if (!hasConnectedBalance) {
+      toast.error("Connect Binance or add funds to trade ($100 min position)");
+      return;
     }
-    if (!(num(tp) > 0)) return void toast("Enter a take profit");
-    if (!(num(sl) > 0)) return void toast("Enter a stop loss");
-
+    if (trulyInsufficientBalance) {
+      toast.error(
+        `Insufficient balance. Need at least $${minPossibleMargin.toFixed(2)} at ${MAX_LEV}x for $100 min.`
+      );
+      return;
+    }
+    if (!(amt > 0)) {
+      toast.error("Enter an amount");
+      return;
+    }
+    if (exceedsBalance) {
+      toast.error(`Insufficient balance. Available: $${fmtMoney(balance ?? 0)}`);
+      return;
+    }
+    if (notional < MIN_NOTIONAL) {
+      toast.error(
+        `Min position is $${MIN_NOTIONAL}. Need $${minMarginAtLev.toFixed(2)} at ${lev}x or raise leverage.`
+      );
+      wheelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
     tradeInFlightRef.current = true;
     const entryPrice = live || entry;
     setEntry(entryPrice);
@@ -441,8 +486,15 @@ export default function QuickTradeDemo({
     if (!drawn) {
       setDrawn(true);
       drewHere = true;
-      onSignal({ entry: entryPrice, tp: num(tp), sl: num(sl), side, amount: amt, leverage: lev });
-    } else {
+      onSignal({
+        entry: entryPrice,
+        tp: 0,
+        sl: 0,
+        side,
+        amount: amt,
+        leverage: lev,
+      });
+    } else if (!aiEntry) {
       onLinesChange({ entry: entryPrice });
     }
 
@@ -452,8 +504,6 @@ export default function QuickTradeDemo({
         side,
         leverage: String(lev),
         amount: String(amt),
-        tp,
-        sl,
         entry: entryPrice,
       });
       if (res === false && drewHere) {
@@ -469,28 +519,26 @@ export default function QuickTradeDemo({
 
   return (
     <div
-      className={cn(
-        "bg-black text-zinc-100 select-none overflow-x-hidden",
-        isDesktop
-          ? // laptop: fixed 300px side panel, full height, scrolls if it ever overflows
-            "w-[300px] shrink-0 h-full overflow-y-auto px-3.5 pt-4"
-          : // mobile: full-width block under the chart
-            "w-full max-w-full px-3.5 pt-3"
-      )}
+      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:pt-4"
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
-      {/* SELL / AI / BUY */}
+      {/* Row 1: connected SELL / BUY split button with AI centered */}
       <div className="relative flex items-stretch gap-0 min-w-0">
         <button
+          type="button"
           onClick={() => switchSide("SELL")}
           disabled={locked}
           className={cn(
-            "flex-1 min-w-0 h-[56px] flex flex-col items-start justify-center pl-3.5 pr-9 rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all",
-            !isBuy ? "bg-[#FF1744]/18 text-[#FF1744]" : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
+            "flex-1 min-w-0 h-[56px] flex flex-col items-start justify-center pl-3.5 pr-9 rounded-l-xl rounded-r-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
+            !isBuy
+              ? "bg-[#FF1744]/18 text-[#FF1744]"
+              : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
           )}
         >
           <span className="text-[11px] font-semibold tracking-wide opacity-90">Sell</span>
-          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">{priceLabel}</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+            {priceLabel}
+          </span>
         </button>
 
         <button
@@ -498,66 +546,31 @@ export default function QuickTradeDemo({
           onClick={getSignal}
           disabled={aiLoading || locked || !email}
           aria-label="Get AI trade signal"
-          className="w-10 h-7 shrink-0 rounded-lg bg-white text-black text-xs font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition disabled:bg-zinc-400 -mx-5 self-center z-10"
+          className="w-10 h-7 shrink-0 rounded-lg bg-white text-black text-xs font-bold tracking-wider shadow-sm flex items-center justify-center active:scale-95 transition cursor-pointer disabled:bg-zinc-400 disabled:cursor-not-allowed -mx-5 self-center z-10"
         >
           {aiLoading ? <LoaderCircle size={14} className="animate-spin" strokeWidth={2.5} /> : "AI"}
         </button>
 
         <button
+          type="button"
           onClick={() => switchSide("BUY")}
           disabled={locked}
           className={cn(
-            "flex-1 min-w-0 h-[56px] flex flex-col items-end justify-center pr-3.5 pl-9 rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all",
-            isBuy ? "bg-blue-500/18 text-blue-400" : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
+            "flex-1 min-w-0 h-[56px] flex flex-col items-end justify-center pr-3.5 pl-9 rounded-r-xl rounded-l-none leading-tight active:scale-[0.99] transition-all cursor-pointer disabled:cursor-not-allowed",
+            isBuy
+              ? "bg-blue-500/18 text-blue-400"
+              : "bg-zinc-900/85 text-zinc-400 hover:bg-zinc-900"
           )}
         >
           <span className="text-[11px] font-semibold tracking-wide opacity-90">Buy</span>
-          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">{priceLabel}</span>
+          <span className="text-[15px] font-semibold tabular-nums mt-0.5 truncate max-w-full">
+            {priceLabel}
+          </span>
         </button>
       </div>
 
-      {/* AI reason */}
-      {note && (
-        <div className="mt-2 rounded-xl bg-zinc-900/85 overflow-hidden">
-          <button
-            onClick={() => setWhy((v) => !v)}
-            className="w-full h-9 px-3.5 flex items-center justify-between text-xs text-zinc-300"
-          >
-            <span className="font-medium">Why AI chose {note.side}</span>
-            <span className="flex items-center gap-1.5">
-              <span className="text-zinc-100 font-semibold tabular-nums">Win Rate {note.confidence}%</span>
-              <ChevronDown size={14} className={cn("text-zinc-500 transition-transform duration-200", why && "rotate-180")} />
-            </span>
-          </button>
-          <AnimatePresence initial={false}>
-            {why && (
-              <motion.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
-                className="overflow-hidden"
-              >
-                <div className="px-3.5 pb-3 pt-0.5 text-xs leading-relaxed">
-                  <p className="text-zinc-300">{note.reason}</p>
-                  <p className="mt-1.5 text-[11px] text-zinc-500">Based on {note.basis}</p>
-                  {!locked && (
-                    <button
-                      onClick={clearSignal}
-                      className="mt-2 text-[11px] font-medium text-zinc-400 hover:text-zinc-200 transition-colors"
-                    >
-                      Clear signal
-                    </button>
-                  )}
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      )}
-
-      {/* amount + more options (3 dots) */}
-      <div className="flex items-center gap-2 mt-2 min-w-0">
+      {/* Row 2: Amount + smooth scroll Leverage picker (1-125x) */}
+      <div className="flex items-center gap-2 mt-2.5 min-w-0">
         <div className="flex-1 min-w-0 h-11 flex items-center gap-1.5 px-3 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
           <span className="text-zinc-500 text-base font-medium shrink-0">$</span>
           <input
@@ -567,137 +580,31 @@ export default function QuickTradeDemo({
             onChange={(e) => {
               setAmount(e.target.value.replace(/[^0-9.]/g, ""));
             }}
-            placeholder="Amount"
-            className="select-text flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
+            placeholder="0"
+            className="flex-1 min-w-0 w-full bg-transparent outline-none text-zinc-100 placeholder:text-zinc-600 text-base font-semibold tabular-nums p-0 focus:ring-0 disabled:opacity-50"
           />
-          <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
-            Avail {fmtMoney(balance)}
-          </span>
+          {balance !== null && (
+            <span className="text-[11px] text-zinc-500 tabular-nums shrink-0 whitespace-nowrap">
+              Avail {fmtMoney(balance)}
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-label="More options"
-          className={cn(
-            "h-11 w-11 shrink-0 flex items-center justify-center rounded-xl transition-colors",
-            open ? "bg-zinc-800 text-white" : "bg-zinc-900/85 text-zinc-200 hover:bg-zinc-900"
-          )}
-        >
-          <MoreHorizontal size={18} />
-        </button>
+        <LeverageWheel
+          value={lev}
+          onChange={setLeverage}
+          disabled={locked}
+          wheelRef={wheelRef}
+        />
       </div>
 
-      {/* helper */}
-      {!locked &&
-        (!hasBalance ? (
-          <p className="mt-1.5 px-1 text-[11px] font-medium text-zinc-400">Add funds to start trading ($100 min position)</p>
-        ) : trulyInsufficient ? (
-          <p className="mt-1.5 px-1 text-[11px] font-medium text-[#FF1744]">
-            Insufficient balance · Need at least ${minPossibleMargin.toFixed(2)} at {MAX_LEV}x for $100 min
-          </p>
-        ) : lowNotional || exceedsBalance ? (
-          <div className="mt-1.5 px-1 flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-medium text-[#FF1744] min-w-0">
-              {exceedsBalance
-                ? `Exceeds available balance ($${fmtMoney(balance)})`
-                : `Need $100 min position · $${minMarginAtLev.toFixed(2)} at ${lev}x`}
-            </span>
-            {canFix && (
-              <button
-                type="button"
-                onClick={handleAutoFix}
-                className="shrink-0 px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold transition-colors"
-              >
-                Auto fix
-              </button>
-            )}
-          </div>
-        ) : null)}
-
-      {/* leverage track + TP / SL */}
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-            className="overflow-hidden"
-          >
-            <div className="pt-2.5 space-y-2">
-              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-zinc-400">
-  <span>Leverage</span>
-  <span className="text-zinc-100 font-semibold tabular-nums">{lev}x</span>
-</div>
-
-                <div className="relative px-1 py-2">
-                  <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
-                    <div className="absolute left-0 top-0 h-full rounded-full bg-white transition-all" style={{ width: `${levPct}%` }} />
-                    <div
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black shadow transition-all"
-                      style={{ left: `${levPct}%` }}
-                    />
-                    {LEV_MARKS.map((v) => (
-                      <div
-                        key={v}
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-white/30"
-                        style={{ left: `${((v - 1) / (MAX_LEV - 1)) * 100}%`, background: "#ffffff" }}
-                      />
-                    ))}
-                  </div>
-
-                  <input
-                    disabled={locked}
-                    type="range"
-                    min={1}
-                    max={MAX_LEV}
-                    step={1}
-                    value={lev}
-                    onChange={(e) => setLeverage(parseInt(e.target.value, 10))}
-                    aria-label="Leverage"
-                    className="absolute inset-0 w-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
-                  />
-                </div>
-
-                <div className="flex justify-between text-[9px] text-white/25 px-1 tabular-nums">
-                  {LEV_MARKS.map((v) => (
-                    <span key={v}>{v}x</span>
-                  ))}
-                </div>
-              </div>
-
-              {(
-                [
-                  { k: "tp", label: "Take profit", val: tp },
-                  { k: "sl", label: "Stop loss", val: sl },
-                ] as const
-              ).map((r) => (
-                <div key={r.k} className="h-10 flex items-center gap-2.5 px-3.5 rounded-xl bg-zinc-900/85">
-                  <span className="text-xs font-medium w-[70px] shrink-0 text-zinc-400">{r.label}</span>
-                  <input
-                    disabled={locked}
-                    type="number"
-                    inputMode="decimal"
-                    value={r.val}
-                    onChange={(e) => editLevel(r.k, e.target.value)}
-                    placeholder="Required"
-                    className="select-text flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-sm font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
-                  />
-                </div>
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* trade */}
+      {/* Separate full-width Place Order / Close button at bottom */}
       <button
+        type="button"
         onClick={trade}
-        disabled={busy || !canTrade}
+        disabled={busy}
         className={cn(
-          "mt-3 w-full h-12 flex items-center justify-center rounded-xl text-[15px] font-semibold tracking-wide text-white active:scale-[0.985] transition-all disabled:opacity-35 disabled:pointer-events-none",
+          "mt-3 w-full h-12 flex items-center justify-center rounded-xl text-[15px] font-semibold tracking-wide text-white active:scale-[0.985] transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none",
           isExecuted
             ? "bg-zinc-800 hover:bg-zinc-700 text-zinc-100"
             : isBuy
@@ -705,7 +612,13 @@ export default function QuickTradeDemo({
             : "bg-[#FF1744] hover:bg-[#ff2b54]"
         )}
       >
-        {busy ? <LoaderCircle size={18} className="animate-spin" /> : isExecuted ? "Close position" : side}
+        {busy ? (
+          <LoaderCircle size={18} className="animate-spin" />
+        ) : isExecuted ? (
+          "Close position"
+        ) : (
+          side
+        )}
       </button>
     </div>
   );

@@ -1,154 +1,69 @@
 "use client";
 
 import React, { useState, useEffect, useRef, useCallback, memo, Suspense } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import QuickTradeDemo, { type QuickLines, type QuickSetup } from "@/components/QuickTradeDemo";
+import QuickTradeDemo, { type QuickLines } from "@/components/QuickTradeDemo";
 import DemoVideoModal, { DEMO_VIDEO_URL } from "@/components/DemoVideoModal";
-import {
-  ArrowUp,
-  Info,
-  Plus,
-  LoaderCircle,
-  X,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Search,
-  Check,
-  Copy,
-  Loader2,
-  Play,
-  Magnet,
-  Lock,
-  Unlock,
-  Eye,
-  EyeOff,
-  Trash2,
-  Undo2,
-  Redo2,
-  Activity,
-} from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { ChevronDown, X, Search, Info, Copy, Loader2, Play } from "lucide-react";
+import { supabase } from "@/lib/supabaseClient";
 import { toast } from "sonner";
 import * as LightweightCharts from "lightweight-charts";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import Link from "next/link";
-import { useSearchParams, usePathname } from "next/navigation";
-import { supabase } from "@/lib/supabaseClient";
-import AssistantMessage from "@/components/AssistantMessage";
-import {
-  streamChat,
-  ChatHttpError,
-  type AgentStep,
-  type ChatSource,
-  type ChatEvent,
-} from "@/lib/chatStream";
-
-/* ───────────────────────── HELPERS ───────────────────────── */
+import { useSearchParams } from "next/navigation";
 
 const cn = (...classes: (string | boolean | undefined | null)[]) => classes.filter(Boolean).join(" ");
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const rand = (a: number, b: number) => a + Math.random() * (b - a);
-const priceDecimals = (p: number) => (p >= 100 ? 2 : p >= 1 ? 4 : 6);
 
-const randomKey = (n = 64) => {
-  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  return Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
-};
-
-const SERVER_IP = "15.252.188.100";
-const API_BASE = "https://api.richacle.com";
-const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
-const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
-
-const fieldClass =
-  "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
-const labelClass = "px-1 text-[11px] uppercase tracking-wider text-white/40";
-const navBtnClass =
-  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white select-none";
-
-const BinanceIcon = ({ className }: { className?: string }) => (
-  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
-    <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
-  </svg>
-);
-
-const INTERVAL_SECS: Record<string, number> = {
-  "1m": 60,
-  "5m": 300,
-  "15m": 900,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
-};
-
-/* ───────────────────────── GAME MODE TUNING ───────────────────────── */
+/* ---------------- demo tuning ---------------- */
 
 const SIM_TICK_MS = 700;
 const SIM_TICKS_PER_CANDLE = 20;
 const SIM_MAX_CANDLES = 9;
 const SIM_NOISE = 0.1;
 const SIM_WAVE = 0.08;
-const SIM_LIMIT = 0.92; // natural path never goes past 92% of the way to TP or SL
-
-// IDLE market (no trade open)
+const SIM_LIMIT = 0.92;
 const IDLE_TICKS_PER_CANDLE = 120;
 const IDLE_NOISE = 0.0004;
 const IDLE_DRIFT = 0.00004;
 const IDLE_PULL = 0.001;
-
-// PUMP / DUMP
-const NUDGE_MIN = 0.04; // each click moves the price 4% .. 9% of the TP–SL range
+const NUDGE_MIN = 0.04; // each pump / dump click moves 4% .. 9% of the TP-SL range
 const NUDGE_MAX = 0.09;
-const NUDGE_DECAY = 0.985; // per tick. 1 = permanent, lower = fades faster
+const NUDGE_DECAY = 0.985;
+const DEF_TP = 0.006; // range used while no TP / SL is set
+const DEF_SL = 0.003;
+
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const priceDecimals = (p: number) => (p >= 100 ? 2 : p >= 1 ? 4 : 6);
 
 type Waypoint = [number, number];
 
 const buildSimPath = (): Waypoint[] => {
   const r = Math.random();
-  if (r < 0.3) {
-    return [
-      [0, 0],
-      [40, rand(0.2, 0.35)],
-      [100, rand(0.55, 0.8)],
-    ];
-  }
+  if (r < 0.3) return [[0, 0], [40, rand(0.2, 0.35)], [100, rand(0.55, 0.8)]];
   if (r < 0.7) {
     const dip = rand(0.55, 0.85);
-    return [
-      [0, 0],
-      [12, rand(0.03, 0.1)],
-      [45, -dip],
-      [62, -dip * rand(0.7, 1)],
-      [130, rand(0.65, 0.86)],
-    ];
+    return [[0, 0], [12, rand(0.03, 0.1)], [45, -dip], [62, -dip * rand(0.7, 1)], [130, rand(0.65, 0.86)]];
   }
   const pump = rand(0.3, 0.5);
   const dip = rand(0.55, 0.85);
-  return [
-    [0, 0],
-    [28, pump],
-    [62, -dip],
-    [78, -dip * rand(0.8, 1)],
-    [145, rand(0.7, 0.87)],
-  ];
+  return [[0, 0], [28, pump], [62, -dip], [78, -dip * rand(0.8, 1)], [145, rand(0.7, 0.87)]];
 };
 
 const pathAt = (wp: Waypoint[], t: number) => {
-  if (t <= wp[0][0]) return wp[0][1];
   for (let i = 1; i < wp.length; i++) {
     if (t <= wp[i][0]) {
       const [t0, v0] = wp[i - 1];
       const [t1, v1] = wp[i];
-      const u = (t - t0) / (t1 - t0);
-      const s = (1 - Math.cos(Math.PI * u)) / 2;
-      return v0 + (v1 - v0) * s;
+      return v0 + (v1 - v0) * ((1 - Math.cos((Math.PI * (t - t0)) / (t1 - t0))) / 2);
     }
   }
   return wp[wp.length - 1][1];
 };
 
-/* ───────────────────────── TYPES ───────────────────────── */
+/* ---------------- types ---------------- */
+
+type Kind = "tp" | "sl";
 
 interface TradeLines {
   entry: number;
@@ -158,17 +73,12 @@ interface TradeLines {
   amount?: number;
   leverage?: number;
   startTime?: number;
-}
-
-interface ExternalTpSl {
-  tp?: string;
-  sl?: string;
-  seq: number;
+  confidence?: number;
+  reason?: string;
 }
 
 interface AdvancedChartProps {
   tradeLines: TradeLines | null;
-  aiChart?: AiChart | null;
   onPriceUpdate: (price: string) => void;
   symbol?: string;
   onSymbolChange?: (s: string) => void;
@@ -180,6 +90,7 @@ interface AdvancedChartProps {
   isExecuted?: boolean;
   canAdjustTpSl?: boolean;
   onTpSlChange?: (patch: { tp?: number; sl?: number }) => void;
+  onTpSlCommit?: (kind: Kind, price: number) => void; // drag released, added or removed (0)
   simPrice?: number | null;
 }
 
@@ -188,24 +99,7 @@ interface TradeParams {
   side: string;
   leverage: string;
   amount: string;
-  tp: string;
-  sl: string;
   entry: number;
-}
-
-interface StreamState {
-  text: string;
-  steps: AgentStep[];
-  searches: string[];
-  sources: ChatSource[];
-  streaming: boolean;
-}
-
-interface Message {
-  id?: string;
-  role: "user" | "ai";
-  content: string | React.ReactNode;
-  stream?: StreamState;
 }
 
 interface CoinItem {
@@ -225,35 +119,11 @@ interface Candle {
   volume: number;
 }
 
-/* ───────────────────────── URL SIGNAL ───────────────────────── */
-
-function parseSignal(params: URLSearchParams) {
-  const rawSymbol = params.get("symbol");
-  const side = params.get("side")?.toUpperCase();
-  const tp = parseFloat(params.get("tp") ?? "");
-  const sl = parseFloat(params.get("sl") ?? "");
-  const lev = parseInt(params.get("lev") ?? "10", 10);
-
-  if (!rawSymbol || (side !== "BUY" && side !== "SELL")) return null;
-  if (!isFinite(tp) || !isFinite(sl) || tp <= 0 || sl <= 0) return null;
-
-  const clean = rawSymbol.toUpperCase().replace(/[-_/]/g, "");
-  if (!clean.endsWith("USDT")) return null;
-
-  return {
-    symbol: `${clean.slice(0, -4)}/USDT`,
-    side,
-    take_profit: tp,
-    stop_loss: sl,
-    leverage: Math.min(125, Math.max(1, lev || 10)),
-  };
-}
-
 /* ---------------- coin logo + symbol picker ---------------- */
 
 const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; size?: number }) {
   const [failed, setFailed] = useState(false);
-  const name = base.replace(/^(1000000|1000|1M)/, "").toLowerCase();
+  const name = base.replace(/^1000000|^1000/, "").toLowerCase();
 
   if (failed) {
     return (
@@ -276,7 +146,6 @@ const CoinLogo = memo(function CoinLogo({ base, size = 28 }: { base: string; siz
       loading="lazy"
       onError={() => setFailed(true)}
       className="rounded-full shrink-0 bg-white/5"
-      style={{ width: size, height: size }}
     />
   );
 });
@@ -369,7 +238,7 @@ const SymbolPicker = memo(function SymbolPicker({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search coin"
-              className="select-text flex-1 bg-transparent outline-none text-white placeholder:text-white/30"
+              className="flex-1 bg-transparent outline-none text-white placeholder:text-white/30"
             />
             {query && (
               <X size={12} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
@@ -420,143 +289,31 @@ const SymbolPicker = memo(function SymbolPicker({
 });
 
 /* =====================================================================
-   DRAWING TOOLS  (canvas overlay, coordinates stored as time + price)
+   TRADE BOX  (live Long / Short box: entry, TP, SL drawn on a canvas overlay)
    ===================================================================== */
 
-type DrawTool =
-  | "trend"
-  | "ray"
-  | "extended"
-  | "arrow"
-  | "hline"
-  | "vline"
-  | "channel"
-  | "fib"
-  | "rect"
-  | "ellipse"
-  | "liquidity"
-  | "long"
-  | "short"
-  | "measure"
-  | "text"
-  | "brush";
+type XY = { x: number; y: number };
 
-type ToolId = "cursor" | DrawTool;
-
-interface Pt {
-  t: number; // unix seconds (can be in the future)
-  p: number; // price
-}
-
-interface TradeInfo {
-  qty: string;
-  tpPnl: number;
-  slPnl: number;
-  pnl: number | null;
-  executed: boolean;
-  canClose: boolean;
-}
-
-interface LinkedTradeInput extends Omit<TradeInfo, never> {
+interface TradeBox {
   side: string;
   entry: number;
   tp: number;
   sl: number;
-  t0: number;
-  t1: number;
+  t0: number; // unix seconds (left edge)
+  t1: number; // unix seconds (right edge, in the future)
   editable: boolean;
+  executed: boolean;
+  canClose: boolean;
+  qty: string;
+  tpPnl: number;
+  slPnl: number;
+  pnl: number | null;
+  ref: number; // TP / SL must stay on the correct side of this price
+  confidence?: number;
+  reason?: string;
 }
 
-const LINKED_ID = "trade-position";
-
-/* payload the backend (/api/scalp, chat) sends: indicators to enable + drawings to place */
-interface AiDrawingIn {
-  id?: string;
-  type: string;
-  pts: { t: number; p: number }[];
-  color?: string;
-  width?: number;
-  text?: string;
-}
-
-interface AiChart {
-  symbol?: string;
-  seq?: number; // bumps on every new signal so the chart applies it once
-  indicators?: { ema?: number[]; sma?: number[]; rsi?: boolean; macd?: boolean; bb?: boolean; vwap?: boolean; vol?: boolean };
-  drawings?: AiDrawingIn[];
-}
-
-const LIGHT_COLORS = ["#FFFFFF", "#00E676", "#FFB300", "#00B8D4", "#FF9100"];
-const ptsNeeded = (t: string) =>
-  t === "hline" || t === "vline" || t === "text" ? 1 : t === "channel" || t === "long" || t === "short" ? 3 : t === "brush" ? 2 : 2;
-
-interface Drawing {
-  id: string;
-  type: DrawTool;
-  pts: Pt[];
-  color: string;
-  width: number;
-  text?: string;
-  locked?: boolean;
-  linked?: boolean; // the live trade box (not persisted, not part of undo history)
-  trade?: TradeInfo;
-  source?: "ai"; // drawn by the AI (replaced as a group on every new signal)
-}
-
-interface Draft {
-  d: Drawing;
-  idx: number;
-  need: number;
-  downX: number;
-  downY: number;
-  gesture: boolean;
-  brush?: boolean;
-  lastX?: number;
-  lastY?: number;
-}
-
-const TOOL_META: Record<DrawTool, { label: string; clicks: number; color: string }> = {
-  trend: { label: "Trend line", clicks: 2, color: "#2962FF" },
-  ray: { label: "Ray", clicks: 2, color: "#2962FF" },
-  extended: { label: "Extended line", clicks: 2, color: "#2962FF" },
-  arrow: { label: "Arrow", clicks: 2, color: "#2962FF" },
-  hline: { label: "Horizontal line", clicks: 1, color: "#2962FF" },
-  vline: { label: "Vertical line", clicks: 1, color: "#2962FF" },
-  channel: { label: "Parallel channel", clicks: 3, color: "#00B8D4" },
-  fib: { label: "Fib retracement", clicks: 2, color: "#FFB300" },
-  rect: { label: "Rectangle", clicks: 2, color: "#2962FF" },
-  ellipse: { label: "Ellipse", clicks: 2, color: "#E040FB" },
-  liquidity: { label: "Liquidity zone", clicks: 2, color: "#FF9100" },
-  long: { label: "Long position", clicks: 2, color: "#00E676" },
-  short: { label: "Short position", clicks: 2, color: "#FF1744" },
-  measure: { label: "Measure", clicks: 2, color: "#2962FF" },
-  text: { label: "Text", clicks: 1, color: "#FFFFFF" },
-  brush: { label: "Brush", clicks: 1, color: "#FFB300" },
-};
-
-const TOOL_GROUPS: { id: string; label: string; tools: DrawTool[] }[] = [
-  { id: "lines", label: "Lines", tools: ["trend", "ray", "extended", "arrow", "hline", "vline"] },
-  { id: "brush", label: "Brush", tools: ["brush"] },
-  { id: "fib", label: "Channels and fib", tools: ["channel", "fib"] },
-  { id: "zones", label: "Zones and shapes", tools: ["liquidity", "rect", "ellipse"] },
-  { id: "position", label: "Position", tools: ["long", "short"] },
-  { id: "measure", label: "Measure", tools: ["measure"] },
-  { id: "text", label: "Text", tools: ["text"] },
-];
-
-const PALETTE = ["#2962FF", "#00E676", "#FF1744", "#FFB300", "#E040FB", "#00B8D4", "#FFFFFF"];
-const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1];
-const STORE_PREFIX = "richacle:demo-drawings:v1:"; // separate from the live page (paper candles are simulated)
 const FONT = '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
-
-const isRR = (t: DrawTool) => t === "long" || t === "short";
-const uid = () => `d${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
-
-const rgba = (hex: string, a: number) => {
-  const h = hex.replace("#", "");
-  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-};
 
 const fmtP = (p: number) => {
   const a = Math.abs(p);
@@ -564,176 +321,7 @@ const fmtP = (p: number) => {
   return p.toFixed(d);
 };
 
-const fmtDur = (secs: number) => {
-  const s = Math.abs(secs);
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  return [d ? `${d}d` : "", h ? `${h}h` : "", m || (!d && !h) ? `${m}m` : ""].filter(Boolean).join(" ");
-};
-
-const segDist = (px: number, py: number, ax: number, ay: number, bx: number, by: number) => {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const l2 = dx * dx + dy * dy;
-  let t = l2 ? ((px - ax) * dx + (py - ay) * dy) / l2 : 0;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-};
-
-type XY = { x: number; y: number };
-
-const extendLine = (a: XY, b: XY, mode: "ray" | "ext"): [XY, XY] => {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const k = 6000 / (Math.hypot(dx, dy) || 1);
-  return [mode === "ext" ? { x: a.x - dx * k, y: a.y - dy * k } : a, { x: b.x + dx * k, y: b.y + dy * k }];
-};
-
-const channelOffset = (S: XY[]) => {
-  const [a, b, c] = S;
-  const ly = Math.abs(b.x - a.x) < 1e-6 ? a.y : a.y + ((b.y - a.y) * (c.x - a.x)) / (b.x - a.x);
-  return c.y - ly;
-};
-
-/* ---- icons ---- */
-
-function ToolIcon({ id, size = 18 }: { id: ToolId; size?: number }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: 1.6,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-  };
-  switch (id) {
-    case "cursor":
-      return (
-        <svg {...common}>
-          <path d="M5 3l14 7-6 2-2 6z" fill="currentColor" fillOpacity={0.15} />
-        </svg>
-      );
-    case "trend":
-      return (
-        <svg {...common}>
-          <path d="M5 19L19 5" />
-          <circle cx="5" cy="19" r="1.9" fill="currentColor" />
-          <circle cx="19" cy="5" r="1.9" fill="currentColor" />
-        </svg>
-      );
-    case "ray":
-      return (
-        <svg {...common}>
-          <circle cx="5" cy="18" r="1.9" fill="currentColor" />
-          <path d="M6.5 16.5L21 3" />
-          <path d="M15 3h6v6" />
-        </svg>
-      );
-    case "extended":
-      return (
-        <svg {...common}>
-          <path d="M3 21L21 3" />
-          <circle cx="9" cy="15" r="1.9" fill="currentColor" />
-          <circle cx="15" cy="9" r="1.9" fill="currentColor" />
-        </svg>
-      );
-    case "arrow":
-      return (
-        <svg {...common}>
-          <path d="M5 19L19 5M10 5h9v9" />
-        </svg>
-      );
-    case "hline":
-      return (
-        <svg {...common}>
-          <path d="M3 12h18" />
-          <circle cx="12" cy="12" r="2" fill="currentColor" />
-        </svg>
-      );
-    case "vline":
-      return (
-        <svg {...common}>
-          <path d="M12 3v18" />
-          <circle cx="12" cy="12" r="2" fill="currentColor" />
-        </svg>
-      );
-    case "channel":
-      return (
-        <svg {...common}>
-          <path d="M3 14L21 6M3 21L21 13" />
-          <path d="M3 14L21 6V13L3 21z" fill="currentColor" fillOpacity={0.12} stroke="none" />
-        </svg>
-      );
-    case "fib":
-      return (
-        <svg {...common}>
-          <path d="M4 5h16M4 10h16M4 15h16M4 20h16" />
-          <path d="M6 5v15" opacity={0.5} />
-        </svg>
-      );
-    case "rect":
-      return (
-        <svg {...common}>
-          <rect x="4" y="6" width="16" height="12" rx="1.5" fill="currentColor" fillOpacity={0.12} />
-        </svg>
-      );
-    case "ellipse":
-      return (
-        <svg {...common}>
-          <ellipse cx="12" cy="12" rx="8.5" ry="6" fill="currentColor" fillOpacity={0.12} />
-        </svg>
-      );
-    case "liquidity":
-      return (
-        <svg {...common}>
-          <rect x="3" y="7" width="13" height="10" rx="1" strokeDasharray="2.4 2" />
-          <path d="M6 17l4-10M10 17l4-10" opacity={0.6} />
-          <path d="M16 7h5M16 17h5" strokeDasharray="1.6 2" />
-        </svg>
-      );
-    case "long":
-      return (
-        <svg {...common}>
-          <rect x="5" y="4" width="14" height="8" rx="1" fill="currentColor" fillOpacity={0.3} />
-          <rect x="5" y="12" width="14" height="8" rx="1" />
-        </svg>
-      );
-    case "short":
-      return (
-        <svg {...common}>
-          <rect x="5" y="4" width="14" height="8" rx="1" />
-          <rect x="5" y="12" width="14" height="8" rx="1" fill="currentColor" fillOpacity={0.3} />
-        </svg>
-      );
-    case "measure":
-      return (
-        <svg {...common}>
-          <path d="M3 17L17 3l4 4L7 21z" />
-          <path d="M7 13l2 2M10 10l2 2M13 7l2 2" />
-        </svg>
-      );
-    case "brush":
-      return (
-        <svg {...common}>
-          <path d="M19 3l2 2-9.5 9.5-3-3z" />
-          <path d="M8.5 11.5C6 11.5 4.5 13 4.5 15.5c0 1.6-.8 2.8-1.5 3.5 3.2.6 6.2-.6 6.5-3.5" />
-        </svg>
-      );
-    case "text":
-      return (
-        <svg {...common}>
-          <path d="M5 7V5h14v2M12 5v14M9 19h6" />
-        </svg>
-      );
-  }
-}
-
-/* ---- engine hook ---- */
-
-interface DrawingDeps {
+interface TradeBoxDeps {
   chartRef: React.MutableRefObject<LightweightCharts.IChartApi | null>;
   seriesRef: React.MutableRefObject<LightweightCharts.ISeriesApi<"Candlestick"> | null>;
   candlesRef: React.MutableRefObject<Candle[]>;
@@ -741,13 +329,13 @@ interface DrawingDeps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   secsRef: React.MutableRefObject<number>;
   ready: boolean;
-  symbol: string;
-  onLinkedEdit?: (patch: { tp?: number; sl?: number }) => void;
-  onLinkedRemove?: () => void;
-  onLinkedClose?: () => void;
+  onEdit?: (patch: { tp?: number; sl?: number }) => void;
+  onCommit?: (kind: Kind, price: number) => void;
+  onRemove?: () => void;
+  onCloseTrade?: () => void;
 }
 
-function useDrawingTools({
+function useTradeBox({
   chartRef,
   seriesRef,
   candlesRef,
@@ -755,269 +343,56 @@ function useDrawingTools({
   canvasRef,
   secsRef,
   ready,
-  symbol,
-  onLinkedEdit,
-  onLinkedRemove,
-  onLinkedClose,
-}: DrawingDeps) {
+  onEdit,
+  onCommit,
+  onRemove,
+  onCloseTrade,
+}: TradeBoxDeps) {
   const [, force] = useState(0);
-  const [tool, setToolState] = useState<ToolId>("cursor");
-  const [magnet, setMagnet] = useState(true);
-  const [stay, setStay] = useState(false);
-  const [locked, setLocked] = useState(false);
-  const [hidden, setHidden] = useState(false);
-  const [textDraft, setTextDraft] = useState<{ pt?: Pt; editId?: string; initial: string } | null>(null);
-  const textDraftRef = useRef(textDraft);
-  textDraftRef.current = textDraft;
-
-  const toolRef = useRef<ToolId>(tool);
-  const magnetRef = useRef(magnet);
-  const stayRef = useRef(stay);
-  const lockedRef = useRef(locked);
-  const hiddenRef = useRef(hidden);
-  toolRef.current = tool;
-  magnetRef.current = magnet;
-  stayRef.current = stay;
-  lockedRef.current = locked;
-  hiddenRef.current = hidden;
-
-  const drawingsRef = useRef<Drawing[]>([]);
-  const selectedRef = useRef<string | null>(null);
-  const draftRef = useRef<Draft | null>(null);
+  const boxRef = useRef<TradeBox | null>(null);
+  const selectedRef = useRef(false);
   const dirtyRef = useRef(true);
-  const pastRef = useRef<string[]>([]);
-  const futureRef = useRef<string[]>([]);
-  const lastSnapRef = useRef("[]");
-  const keyRef = useRef(symbol);
-  const linkedRef = useRef<Drawing | null>(null);
-  const cbRef = useRef({ onLinkedEdit, onLinkedRemove, onLinkedClose });
-  cbRef.current = { onLinkedEdit, onLinkedRemove, onLinkedClose };
+  const cbRef = useRef({ onEdit, onCommit, onRemove, onCloseTrade });
+  cbRef.current = { onEdit, onCommit, onRemove, onCloseTrade };
 
   const bump = useCallback(() => {
     dirtyRef.current = true;
     force((n) => n + 1);
   }, []);
 
-  const persist = useCallback(() => {
-    try {
-      localStorage.setItem(STORE_PREFIX + keyRef.current, JSON.stringify(drawingsRef.current));
-    } catch {}
-  }, []);
-
-  const commit = useCallback(() => {
-    pastRef.current.push(lastSnapRef.current);
-    if (pastRef.current.length > 100) pastRef.current.shift();
-    lastSnapRef.current = JSON.stringify(drawingsRef.current);
-    futureRef.current = [];
-    persist();
-    bump();
-  }, [persist, bump]);
-
-  const restore = useCallback(
-    (snap: string) => {
-      drawingsRef.current = JSON.parse(snap);
-      lastSnapRef.current = snap;
-      if (selectedRef.current && !drawingsRef.current.some((d) => d.id === selectedRef.current)) {
-        selectedRef.current = null;
-      }
-      persist();
-      bump();
-    },
-    [persist, bump]
-  );
-
-  const undo = useCallback(() => {
-    const s = pastRef.current.pop();
-    if (s == null) return;
-    futureRef.current.push(lastSnapRef.current);
-    restore(s);
-  }, [restore]);
-
-  const redo = useCallback(() => {
-    const s = futureRef.current.pop();
-    if (s == null) return;
-    pastRef.current.push(lastSnapRef.current);
-    restore(s);
-  }, [restore]);
-
-  const setTool = useCallback(
-    (t: ToolId) => {
-      draftRef.current = null;
-      if (t !== "cursor") selectedRef.current = null;
-      toolRef.current = t;
-      setToolState(t);
-      bump();
-    },
-    [bump]
-  );
-
-  const removeSelected = useCallback(() => {
-    const id = selectedRef.current;
-    if (!id) return;
-    if (id === LINKED_ID) {
-      const l = linkedRef.current;
-      if (!l || l.trade?.executed) return; // an open position is closed, not removed
-      linkedRef.current = null;
-      selectedRef.current = null;
-      cbRef.current.onLinkedRemove?.();
-      bump();
-      return;
-    }
-    drawingsRef.current = drawingsRef.current.filter((d) => d.id !== id);
-    selectedRef.current = null;
-    commit();
-  }, [commit]);
-
-  const updateSelected = useCallback(
-    (patch: Partial<Drawing>) => {
-      const id = selectedRef.current;
-      if (!id) return;
-      drawingsRef.current = drawingsRef.current.map((d) => (d.id === id ? { ...d, ...patch } : d));
-      commit();
-    },
-    [commit]
-  );
-
-  const clearAll = useCallback(() => {
-    if (!drawingsRef.current.length) return;
-    drawingsRef.current = [];
-    selectedRef.current = null;
-    commit();
-  }, [commit]);
-
-  const setLinkedTrade = useCallback(
-    (inp: LinkedTradeInput | null) => {
-      const prev = linkedRef.current;
+  const setTrade = useCallback(
+    (inp: TradeBox | null) => {
+      const prev = boxRef.current;
+      boxRef.current = inp;
       if (!inp) {
         if (prev) {
-          linkedRef.current = null;
-          if (selectedRef.current === LINKED_ID) selectedRef.current = null;
+          selectedRef.current = false;
           bump();
         }
         return;
       }
-      const long = inp.side.toUpperCase() === "BUY";
-      const next: Drawing = {
-        id: LINKED_ID,
-        type: long ? "long" : "short",
-        pts: [
-          { t: inp.t0, p: inp.entry },
-          { t: inp.t1, p: inp.tp },
-          { t: inp.t1, p: inp.sl },
-        ],
-        color: long ? "#00E676" : "#FF1744",
-        width: 2,
-        linked: true,
-        locked: !inp.editable,
-        trade: {
-          qty: inp.qty,
-          tpPnl: inp.tpPnl,
-          slPnl: inp.slPnl,
-          pnl: inp.pnl,
-          executed: inp.executed,
-          canClose: inp.canClose,
-        },
-      };
-      linkedRef.current = next;
       const structural =
         !prev ||
-        prev.type !== next.type ||
-        prev.locked !== next.locked ||
-        prev.trade?.executed !== next.trade?.executed ||
-        prev.trade?.canClose !== next.trade?.canClose;
+        prev.side !== inp.side ||
+        prev.editable !== inp.editable ||
+        prev.executed !== inp.executed ||
+        prev.canClose !== inp.canClose;
       if (structural) bump();
       else dirtyRef.current = true;
     },
     [bump]
   );
 
-  const closeLinked = useCallback(() => cbRef.current.onLinkedClose?.(), []);
-
-  const applyAiDrawings = useCallback(
-    (list: AiDrawingIn[]) => {
-      const valid: Drawing[] = [];
-      for (const raw of list.slice(0, 24)) {
-        const type = raw.type as DrawTool;
-        const meta = TOOL_META[type];
-        if (!meta || !Array.isArray(raw.pts)) continue;
-        const pts = raw.pts
-          .filter((q) => q && Number.isFinite(q.t) && Number.isFinite(q.p) && q.p > 0)
-          .map((q) => ({ t: Number(q.t), p: Number(q.p) }));
-        const need = ptsNeeded(type);
-        if (pts.length < need) continue;
-        valid.push({
-          id: raw.id || uid(),
-          type,
-          pts: type === "brush" ? pts : pts.slice(0, need),
-          color: raw.color || meta.color,
-          width: Math.min(4, Math.max(1, Math.round(raw.width || 1))),
-          text: raw.text ? String(raw.text).slice(0, 80) : undefined,
-          source: "ai",
-        });
-      }
-      drawingsRef.current = [...drawingsRef.current.filter((d) => d.source !== "ai"), ...valid];
-      if (valid.length > 0 && hiddenRef.current) setHidden(false);
-      const sel = selectedRef.current;
-      if (sel && sel !== LINKED_ID && !drawingsRef.current.some((d) => d.id === sel)) selectedRef.current = null;
-      commit();
-    },
-    [commit]
-  );
-
-  const cancelText = useCallback(() => setTextDraft(null), []);
-
-  const submitText = useCallback(
-    (value: string) => {
-      const td = textDraftRef.current;
-      const v = value.trim();
-      if (!td) return;
-      if (!v) {
-        setTextDraft(null);
-        return;
-      }
-      if (td.editId) {
-        drawingsRef.current = drawingsRef.current.map((d) => (d.id === td.editId ? { ...d, text: v } : d));
-        commit();
-      } else if (td.pt) {
-        const d: Drawing = { id: uid(), type: "text", pts: [td.pt], color: TOOL_META.text.color, width: 2, text: v };
-        drawingsRef.current = [...drawingsRef.current, d];
-        selectedRef.current = d.id;
-        commit();
-        if (stayRef.current) setTool("text");
-      }
-      setTextDraft(null);
-    },
-    [commit, setTool]
-  );
-
-  const editText = useCallback(() => {
-    const d = drawingsRef.current.find((q) => q.id === selectedRef.current);
-    if (d && d.type === "text" && !d.locked) setTextDraft({ editId: d.id, initial: d.text || "" });
-  }, []);
-
-  // load drawings for the active symbol (times are absolute, so they survive timeframe changes)
-  useEffect(() => {
-    keyRef.current = symbol;
-    let list: Drawing[] = [];
-    try {
-      const raw = localStorage.getItem(STORE_PREFIX + symbol);
-      if (raw) list = JSON.parse(raw);
-    } catch {}
-    drawingsRef.current = Array.isArray(list) ? list : [];
-    lastSnapRef.current = JSON.stringify(drawingsRef.current);
-    pastRef.current = [];
-    futureRef.current = [];
-    selectedRef.current = null;
-    draftRef.current = null;
+  const removeTrade = useCallback(() => {
+    const b = boxRef.current;
+    if (!b || b.executed) return; // an open position is closed, not removed
+    boxRef.current = null;
+    selectedRef.current = false;
+    cbRef.current.onRemove?.();
     bump();
-  }, [symbol, bump]);
+  }, [bump]);
 
-  // crosshair cursor while a drawing tool is active
-  useEffect(() => {
-    containerRef.current?.classList.toggle("dt-draw", tool !== "cursor");
-  }, [tool, containerRef]);
-
-  // engine: rendering, hit-testing, interaction
+  // engine: rendering, hit-testing, TP / SL dragging
   useEffect(() => {
     const chart = chartRef.current;
     const series = seriesRef.current;
@@ -1029,36 +404,14 @@ function useDrawingTools({
 
     container.style.touchAction = "none";
 
-    const textBoxes = new Map<string, { x: number; y: number; w: number; h: number }>();
-    const patterns = new Map<string, CanvasPattern>();
-    let drag: {
-      id: string;
-      handle: number;
-      startPts: Pt[];
-      startP: Pt;
-      sx: number;
-      sy: number;
-      moved: boolean;
-      linked: boolean;
-    } | null = null;
+    let drag: { kind: Kind; moved: boolean; added: boolean; sy: number; from: number } | null = null;
+    // clickable areas of the line labels, rebuilt on every draw
+    let hits: { x: number; y: number; w: number; h: number; act: string }[] = [];
     let swallow = false;
-
-    /* ---- geometry helpers ---- */
 
     const rel = (e: { clientX: number; clientY: number }) => {
       const r = container.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
-    };
-
-    const all = () => {
-      const l = linkedRef.current;
-      const base = hiddenRef.current ? [] : drawingsRef.current;
-      return l ? [...base, l] : base;
-    };
-    const interactive = () => {
-      const l = linkedRef.current;
-      const base = hiddenRef.current || lockedRef.current ? [] : drawingsRef.current;
-      return l ? [...base, l] : base;
     };
 
     const dims = () => {
@@ -1069,186 +422,66 @@ function useDrawingTools({
       return { w, h, plotW: w - psw, plotH: h - th };
     };
 
-    const toScreen = (pt: Pt): XY | null => {
+    const toX = (t: number): number | null => {
       const c = candlesRef.current;
       if (!c.length) return null;
-      const lg = (pt.t - c[0].time) / secsRef.current;
+      const lg = (t - c[0].time) / secsRef.current;
       const x = chart.timeScale().logicalToCoordinate(lg as LightweightCharts.Logical);
-      const y = series.priceToCoordinate(pt.p);
-      if (x == null || y == null) return null;
-      return { x: x as number, y: y as number };
+      return x == null ? null : (x as number);
     };
 
-    const fromScreen = (x: number, y: number, snap: boolean): Pt | null => {
-      const c = candlesRef.current;
-      if (!c.length) return null;
-      let lg = chart.timeScale().coordinateToLogical(x) as number | null;
-      let price = series.coordinateToPrice(y) as number | null;
-      if (lg == null || price == null) return null;
-      if (snap) {
-        lg = Math.round(lg);
-        const bar = c[lg];
-        if (bar) {
-          let best = price;
-          let bd = 28;
-          for (const v of [bar.open, bar.high, bar.low, bar.close]) {
-            const vy = series.priceToCoordinate(v);
-            if (vy != null && Math.abs((vy as number) - y) < bd) {
-              bd = Math.abs((vy as number) - y);
-              best = v;
-            }
-          }
-          price = best;
-        }
-      }
-      return { t: c[0].time + lg * secsRef.current, p: price };
+    const toY = (p: number): number | null => {
+      const y = series.priceToCoordinate(p);
+      return y == null ? null : (y as number);
     };
 
-    const screenPts = (d: Drawing): XY[] | null => {
-      const c = candlesRef.current;
-      if (!c.length) return null;
-      if (d.type === "hline") {
-        const y = series.priceToCoordinate(d.pts[0].p);
-        return y == null ? null : [{ x: 0, y: y as number }];
-      }
-      if (d.type === "vline") {
-        const lg = (d.pts[0].t - c[0].time) / secsRef.current;
-        const x = chart.timeScale().logicalToCoordinate(lg as LightweightCharts.Logical);
-        return x == null ? null : [{ x: x as number, y: 0 }];
-      }
-      const S: XY[] = [];
-      for (const p of d.pts) {
-        const s = toScreen(p);
-        if (!s) return null;
-        S.push(s);
-      }
-      return S;
+    const geometry = () => {
+      const b = boxRef.current;
+      if (!b) return null;
+      const x0 = toX(b.t0);
+      const x1 = toX(b.t1);
+      const ye = toY(b.entry);
+      if (x0 == null || x1 == null || ye == null) return null;
+      const yt = b.tp > 0 ? toY(b.tp) : null;
+      const ys = b.sl > 0 ? toY(b.sl) : null;
+      return { b, xl: Math.min(x0, x1), wd: Math.abs(x1 - x0), ye, yt, ys };
     };
 
-    const getHandles = (d: Drawing, S: XY[], plotW: number, plotH: number) => {
-      if (d.type === "brush") return [];
-      if (d.type === "hline") return [{ x: plotW / 2, y: S[0].y, idx: 0 }];
-      if (d.type === "vline") return [{ x: S[0].x, y: plotH / 2, idx: 0 }];
-      const hs = S.map((s, idx) => ({ x: s.x, y: s.y, idx }));
-      return d.linked ? hs.filter((h) => h.idx > 0) : hs;
-    };
-
-    // live trade box: only TP / SL move (price only); the entry is the market price
-    const moveLinked = (d: Drawing, idx: number, raw: number) => {
-      const entry = d.pts[0].p;
-      const isBuy = d.type === "long";
-      const abs = Math.abs(entry);
-      const decimals =
-        abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
-      const minStep = Math.pow(10, -decimals);
-      let next = raw;
-      if (idx === 1) next = isBuy ? Math.max(entry + minStep, raw) : Math.min(entry - minStep, raw);
-      else next = isBuy ? Math.min(entry - minStep, raw) : Math.max(entry + minStep, raw);
-      next = Math.max(minStep, Number(next.toFixed(decimals)));
-      d.pts[idx] = { ...d.pts[idx], p: next };
-      cbRef.current.onLinkedEdit?.(idx === 1 ? { tp: next } : { sl: next });
-    };
-
-    const applyHandle = (d: Drawing, idx: number, pt: Pt) => {
-      if (isRR(d.type)) {
-        if (idx === 0) d.pts[0] = { ...pt };
-        else if (idx === 1) {
-          d.pts[1] = { ...pt };
-          d.pts[2] = { ...d.pts[2], t: pt.t };
-        } else {
-          d.pts[2] = { ...pt };
-          d.pts[1] = { ...d.pts[1], t: pt.t };
-        }
-      } else d.pts[idx] = { ...pt };
-    };
-
-    /* ---- hit testing ---- */
-
-    const hitDrawing = (d: Drawing, x: number, y: number): boolean => {
-      const S = screenPts(d);
-      if (!S) return false;
-      const TOL = 7;
-      const inBox = (a: XY, b: XY) =>
-        x >= Math.min(a.x, b.x) - 2 && x <= Math.max(a.x, b.x) + 2 && y >= Math.min(a.y, b.y) - 2 && y <= Math.max(a.y, b.y) + 2;
-
-      switch (d.type) {
-        case "trend":
-        case "arrow":
-          return segDist(x, y, S[0].x, S[0].y, S[1].x, S[1].y) < TOL;
-        case "ray":
-        case "extended": {
-          const [a, b] = extendLine(S[0], S[1], d.type === "ray" ? "ray" : "ext");
-          return segDist(x, y, a.x, a.y, b.x, b.y) < TOL;
-        }
-        case "hline":
-          return Math.abs(y - S[0].y) < TOL;
-        case "vline":
-          return Math.abs(x - S[0].x) < TOL;
-        case "channel": {
-          const off = channelOffset(S);
-          return (
-            segDist(x, y, S[0].x, S[0].y, S[1].x, S[1].y) < TOL ||
-            segDist(x, y, S[0].x, S[0].y + off, S[1].x, S[1].y + off) < TOL
-          );
-        }
-        case "fib": {
-          const x1 = Math.min(S[0].x, S[1].x);
-          const x2 = Math.max(S[0].x, S[1].x);
-          if (x < x1 - TOL || x > x2 + TOL) return false;
-          return FIB_LEVELS.some((l) => Math.abs(y - (S[1].y + (S[0].y - S[1].y) * l)) < TOL);
-        }
-        case "rect":
-        case "liquidity":
-        case "measure":
-          return inBox(S[0], S[1]);
-        case "long":
-        case "short": {
-          const ys = [S[0].y, S[1].y, S[2].y];
-          return (
-            x >= Math.min(S[0].x, S[1].x) &&
-            x <= Math.max(S[0].x, S[1].x) &&
-            y >= Math.min(...ys) &&
-            y <= Math.max(...ys)
-          );
-        }
-        case "ellipse": {
-          const cx = (S[0].x + S[1].x) / 2;
-          const cy = (S[0].y + S[1].y) / 2;
-          const rx = Math.abs(S[1].x - S[0].x) / 2 + 3;
-          const ry = Math.abs(S[1].y - S[0].y) / 2 + 3;
-          return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1;
-        }
-        case "brush":
-          for (let i = 1; i < S.length; i++) {
-            if (segDist(x, y, S[i - 1].x, S[i - 1].y, S[i].x, S[i].y) < TOL) return true;
-          }
-          return false;
-        case "text": {
-          const b = textBoxes.get(d.id);
-          return !!b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h;
-        }
+    // returns what is under the pointer: a label button, a draggable line, or the box
+    const hitAt = (x: number, y: number): string | null => {
+      const g = geometry();
+      if (!g) return null;
+      const h = hits.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+      if (h) return h.act;
+      if (g.b.editable) {
+        if (g.yt != null && Math.abs(y - g.yt) <= 6) return "drag-tp";
+        if (g.ys != null && Math.abs(y - g.ys) <= 6) return "drag-sl";
       }
-      return false;
+      const ys = [g.ye, g.yt ?? g.ye, g.ys ?? g.ye];
+      const inBox = x >= g.xl && x <= g.xl + g.wd && y >= Math.min(...ys) - 6 && y <= Math.max(...ys) + 6;
+      return inBox || Math.abs(y - g.ye) <= 6 ? "box" : null;
     };
 
-    type Hit = { id: string; handle: number } | null;
+    const setLevel = (kind: Kind, raw: number) => {
+      const b = boxRef.current;
+      if (!b) return;
+      const isBuy = b.side.toUpperCase() === "BUY";
+      const abs = Math.abs(b.ref);
+      const decimals = abs >= 100 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 5 : 8;
+      const step = Math.pow(10, -decimals);
+      const above = isBuy === (kind === "tp");
+      const clamped = above ? Math.max(b.ref + step, raw) : Math.min(b.ref - step, raw);
+      const next = Math.max(step, Number(clamped.toFixed(decimals)));
+      b[kind] = next;
+      cbRef.current.onEdit?.({ [kind]: next });
+    };
 
-    const hitTest = (x: number, y: number): Hit => {
-      const { plotW, plotH } = dims();
-      const sel = interactive().find((d) => d.id === selectedRef.current);
-      if (sel && !sel.locked) {
-        const S = screenPts(sel);
-        if (S) {
-          for (const h of getHandles(sel, S, plotW, plotH)) {
-            if (Math.hypot(x - h.x, y - h.y) <= 10) return { id: sel.id, handle: h.idx };
-          }
-        }
-      }
-      const list = interactive();
-      for (let i = list.length - 1; i >= 0; i--) {
-        if (hitDrawing(list[i], x, y)) return { id: list[i].id, handle: -1 };
-      }
-      return null;
+    // used when the TP / SL button is clicked without dragging
+    const defaultLevel = (kind: Kind) => {
+      const b = boxRef.current!;
+      const up = (b.side.toUpperCase() === "BUY") === (kind === "tp");
+      const dist = b.ref * (kind === "tp" ? 0.006 : 0.003);
+      return up ? b.ref + dist : b.ref - dist;
     };
 
     /* ---- rendering ---- */
@@ -1263,14 +496,7 @@ function useDrawingTools({
       ctx.closePath();
     };
 
-    const pill = (
-      text: string,
-      x: number,
-      y: number,
-      bg: string,
-      fg = "#fff",
-      align: "left" | "center" | "right" = "left"
-    ) => {
+    const pill = (text: string, x: number, y: number, bg: string, fg = "#fff", align: "left" | "center" | "right" = "left") => {
       ctx.font = FONT;
       const pad = 7;
       const tw = ctx.measureText(text).width;
@@ -1284,7 +510,48 @@ function useDrawingTools({
       ctx.textBaseline = "middle";
       ctx.textAlign = "left";
       ctx.fillText(text, bx + pad, y + 0.5);
-      return { x: bx, y: y - bh / 2, w: bw, h: bh };
+    };
+
+    // AI label: bold confidence, then the reason in the same white, wrapped to fit
+    const aiCard = (head: string, reason: string, cx: number, cy: number, plotW: number, plotH: number) => {
+      const bold = FONT.replace("600", "800");
+      const normal = FONT.replace("600", "500");
+      const pad = 8;
+      const gap = 6;
+      const lh = 15;
+      const maxW = Math.max(80, Math.min(340, plotW - 16) - pad * 2);
+
+      ctx.font = bold;
+      const headW = ctx.measureText(head).width;
+
+      ctx.font = normal;
+      const lines = [""];
+      for (const word of reason.split(/\s+/)) {
+        const i = lines.length - 1;
+        const next = lines[i] ? `${lines[i]} ${word}` : word;
+        const room = i === 0 ? maxW - headW - gap : maxW;
+        if (ctx.measureText(next).width <= room) lines[i] = next;
+        else lines.push(word);
+      }
+
+      const widths = lines.map((l, i) => ctx.measureText(l).width + (i === 0 ? headW + gap : 0));
+      const bw = pad * 2 + Math.max(...widths);
+      const bh = lines.length * lh + pad;
+      const bx = Math.max(8, Math.min(cx - bw / 2, plotW - bw - 8));
+      const by = Math.max(8, cy + 14 + bh <= plotH - 8 ? cy + 14 : cy - 14 - bh);
+
+      ctx.fillStyle = "#1c1c1c";
+      rr(bx, by, bw, bh, 6);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      const y0 = by + pad / 2 + lh / 2;
+      ctx.font = bold;
+      ctx.fillText(head, bx + pad, y0);
+      ctx.font = normal;
+      lines.forEach((l, i) => ctx.fillText(l, bx + pad + (i === 0 ? headW + gap : 0), y0 + i * lh));
     };
 
     const line = (a: XY, b: XY) => {
@@ -1294,262 +561,54 @@ function useDrawingTools({
       ctx.stroke();
     };
 
-    const arrowHead = (from: XY, to: XY, size = 9) => {
-      const ang = Math.atan2(to.y - from.y, to.x - from.x);
-      ctx.beginPath();
-      ctx.moveTo(to.x, to.y);
-      ctx.lineTo(to.x - size * Math.cos(ang - 0.45), to.y - size * Math.sin(ang - 0.45));
-      ctx.moveTo(to.x, to.y);
-      ctx.lineTo(to.x - size * Math.cos(ang + 0.45), to.y - size * Math.sin(ang + 0.45));
+    // TradingView-style label: one dark pill with segments, on the right side
+    const tag = (y: number, color: string, segs: { text: string; act: string; solid?: boolean; fg?: string }[]) => {
+      const H = 22;
+      const top = y - H / 2;
+      ctx.font = FONT;
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "center";
+      ctx.lineWidth = 1;
+
+      const widths = segs.map((s) => Math.max(24, ctx.measureText(s.text).width + 18));
+      const total = widths.reduce((a, v) => a + v, 0);
+      const left = Math.max(8, Math.round(dims().plotW - 8 - total));
+
+      ctx.save();
+      ctx.shadowColor = "rgba(0,0,0,0.55)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 3;
+      ctx.fillStyle = "#111418";
+      rr(left, top, total, H, 6);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      rr(left, top, total, H, 6);
+      ctx.clip();
+      let x = left;
+      segs.forEach((s, i) => {
+        const w = widths[i];
+        if (s.solid) {
+          ctx.fillStyle = color;
+          ctx.fillRect(x, top, w, H);
+        } else if (i > 0) {
+          ctx.fillStyle = "rgba(255,255,255,0.1)";
+          ctx.fillRect(x, top + 5, 1, H - 10);
+        }
+        ctx.fillStyle = s.fg ?? (s.solid ? "#000" : "#e5e7eb");
+        ctx.fillText(s.text, x + w / 2, y + 0.5);
+        hits.push({ x, y: y - 15, w, h: 30, act: s.act });
+        x += w;
+      });
+      ctx.restore();
+
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = color;
+      rr(left + 0.5, top + 0.5, total - 1, H - 1, 6);
       ctx.stroke();
-    };
-
-    const hatch = (color: string) => {
-      let p = patterns.get(color);
-      if (!p) {
-        const c = document.createElement("canvas");
-        c.width = c.height = 8;
-        const x = c.getContext("2d")!;
-        x.strokeStyle = rgba(color, 0.5);
-        x.lineWidth = 1;
-        x.beginPath();
-        x.moveTo(0, 8);
-        x.lineTo(8, 0);
-        x.moveTo(-2, 2);
-        x.lineTo(2, -2);
-        x.moveTo(6, 10);
-        x.lineTo(10, 6);
-        x.stroke();
-        p = ctx.createPattern(c, "repeat")!;
-        patterns.set(color, p);
-      }
-      return p;
-    };
-
-    const drawOne = (d: Drawing, plotW: number, plotH: number) => {
-      const S = screenPts(d);
-      if (!S) return;
-      const col = d.color;
-      ctx.setLineDash([]);
-      ctx.strokeStyle = col;
-      ctx.fillStyle = col;
-      ctx.lineWidth = d.width;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      switch (d.type) {
-        case "brush": {
-          ctx.beginPath();
-          ctx.moveTo(S[0].x, S[0].y);
-          for (let i = 1; i < S.length - 1; i++) {
-            ctx.quadraticCurveTo(S[i].x, S[i].y, (S[i].x + S[i + 1].x) / 2, (S[i].y + S[i + 1].y) / 2);
-          }
-          const tail = S[S.length - 1];
-          ctx.lineTo(tail.x, tail.y);
-          ctx.stroke();
-          break;
-        }
-        case "trend":
-          line(S[0], S[1]);
-          break;
-        case "arrow":
-          line(S[0], S[1]);
-          arrowHead(S[0], S[1], 10 + d.width);
-          break;
-        case "ray":
-        case "extended": {
-          const [a, b] = extendLine(S[0], S[1], d.type === "ray" ? "ray" : "ext");
-          line(a, b);
-          break;
-        }
-        case "hline":
-          line({ x: 0, y: S[0].y }, { x: plotW, y: S[0].y });
-          break;
-        case "vline":
-          line({ x: S[0].x, y: 0 }, { x: S[0].x, y: plotH });
-          break;
-        case "channel": {
-          const off = channelOffset(S);
-          const a2 = { x: S[0].x, y: S[0].y + off };
-          const b2 = { x: S[1].x, y: S[1].y + off };
-          ctx.fillStyle = rgba(col, 0.1);
-          ctx.beginPath();
-          ctx.moveTo(S[0].x, S[0].y);
-          ctx.lineTo(S[1].x, S[1].y);
-          ctx.lineTo(b2.x, b2.y);
-          ctx.lineTo(a2.x, a2.y);
-          ctx.closePath();
-          ctx.fill();
-          line(S[0], S[1]);
-          line(a2, b2);
-          ctx.setLineDash([5, 5]);
-          ctx.globalAlpha = 0.6;
-          line({ x: S[0].x, y: S[0].y + off / 2 }, { x: S[1].x, y: S[1].y + off / 2 });
-          ctx.globalAlpha = 1;
-          break;
-        }
-        case "fib": {
-          const x1 = Math.min(S[0].x, S[1].x);
-          const x2 = Math.max(S[0].x, S[1].x);
-          const lv = FIB_LEVELS.map((l) => ({
-            l,
-            y: S[1].y + (S[0].y - S[1].y) * l,
-            price: d.pts[1].p + (d.pts[0].p - d.pts[1].p) * l,
-          }));
-          for (let i = 0; i < lv.length - 1; i++) {
-            ctx.fillStyle = rgba(col, i % 2 ? 0.05 : 0.1);
-            ctx.fillRect(x1, Math.min(lv[i].y, lv[i + 1].y), x2 - x1, Math.abs(lv[i + 1].y - lv[i].y));
-          }
-          ctx.lineWidth = 1;
-          ctx.font = FONT;
-          ctx.textBaseline = "bottom";
-          ctx.textAlign = "left";
-          for (const v of lv) {
-            ctx.strokeStyle = rgba(col, 0.9);
-            line({ x: x1, y: v.y }, { x: x2, y: v.y });
-            ctx.fillStyle = col;
-            ctx.fillText(`${v.l} (${fmtP(v.price)})`, x1 + 5, v.y - 3);
-          }
-          ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = rgba(col, 0.7);
-          line(S[0], S[1]);
-          break;
-        }
-        case "rect": {
-          const x = Math.min(S[0].x, S[1].x);
-          const y = Math.min(S[0].y, S[1].y);
-          const w = Math.abs(S[1].x - S[0].x);
-          const h = Math.abs(S[1].y - S[0].y);
-          ctx.fillStyle = rgba(col, 0.14);
-          ctx.fillRect(x, y, w, h);
-          ctx.strokeRect(x, y, w, h);
-          break;
-        }
-        case "ellipse": {
-          const cx = (S[0].x + S[1].x) / 2;
-          const cy = (S[0].y + S[1].y) / 2;
-          ctx.beginPath();
-          ctx.ellipse(cx, cy, Math.max(1, Math.abs(S[1].x - S[0].x) / 2), Math.max(1, Math.abs(S[1].y - S[0].y) / 2), 0, 0, Math.PI * 2);
-          ctx.fillStyle = rgba(col, 0.14);
-          ctx.fill();
-          ctx.stroke();
-          break;
-        }
-        case "liquidity": {
-          const x = Math.min(S[0].x, S[1].x);
-          const y = Math.min(S[0].y, S[1].y);
-          const w = Math.abs(S[1].x - S[0].x);
-          const h = Math.abs(S[1].y - S[0].y);
-          ctx.fillStyle = rgba(col, 0.08);
-          ctx.fillRect(x, y, w, h);
-          ctx.fillStyle = hatch(col);
-          ctx.fillRect(x, y, w, h);
-          ctx.lineWidth = Math.max(1, d.width - 0.5);
-          ctx.setLineDash([6, 4]);
-          ctx.strokeRect(x, y, w, h);
-          // zone stays "live" to the right until it is swept
-          ctx.globalAlpha = 0.45;
-          ctx.setLineDash([2, 5]);
-          line({ x: x + w, y }, { x: plotW, y });
-          line({ x: x + w, y: y + h }, { x: plotW, y: y + h });
-          ctx.globalAlpha = 1;
-          ctx.setLineDash([]);
-          pill(d.text || "Liquidity", x + 6, y + 14, rgba(col, 0.9), "#000");
-          break;
-        }
-        case "long":
-        case "short": {
-          const [e, t, s] = S;
-          const xl = Math.min(e.x, t.x);
-          const wd = Math.abs(t.x - e.x);
-          const en = d.pts[0].p;
-          const tpP = d.pts[1].p;
-          const slP = d.pts[2].p;
-          const reward = Math.abs(tpP - en);
-          const risk = Math.abs(en - slP);
-          const ratio = risk > 0 ? reward / risk : 0;
-          const pct = (p: number) => `${p >= en ? "+" : ""}${(((p - en) / en) * 100).toFixed(2)}%`;
-
-          ctx.fillStyle = "rgba(0,230,118,0.18)";
-          ctx.fillRect(xl, Math.min(e.y, t.y), wd, Math.abs(t.y - e.y));
-          ctx.fillStyle = "rgba(255,23,68,0.18)";
-          ctx.fillRect(xl, Math.min(e.y, s.y), wd, Math.abs(s.y - e.y));
-
-          ctx.lineWidth = 1.5;
-          ctx.strokeStyle = "#00E676";
-          line({ x: xl, y: t.y }, { x: xl + wd, y: t.y });
-          ctx.strokeStyle = "#FF1744";
-          line({ x: xl, y: s.y }, { x: xl + wd, y: s.y });
-          ctx.strokeStyle = "rgba(255,255,255,0.75)";
-          line({ x: xl, y: e.y }, { x: xl + wd, y: e.y });
-
-          const isSelected = selectedRef.current === d.id;
-          const isEditing = draftRef.current?.d.id === d.id || (drag?.id === d.id && drag.moved);
-
-          if (isSelected && !isEditing) {
-            const mx = xl + wd / 2;
-            const tr = d.trade;
-            const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
-            const sideName = d.type === "long" ? "Long" : "Short";
-            pill(`Target ${fmtP(tpP)} (${pct(tpP)})${tr ? `  ${usd(tr.tpPnl)}` : ""}`, mx, t.y + (t.y < e.y ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
-            pill(`Stop ${fmtP(slP)} (${pct(slP)})${tr ? `  ${usd(tr.slPnl)}` : ""}`, mx, s.y + (s.y < e.y ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
-            const entryLabel = tr
-              ? `${sideName}  ${tr.qty}  R:R ${ratio.toFixed(2)}${tr.executed && tr.pnl != null ? `  ${usd(tr.pnl)}` : ""}`
-              : `${sideName}   R:R ${ratio.toFixed(2)}`;
-            pill(entryLabel, mx, e.y, "#1c1c1c", "#fff", "center");
-          }
-          break;
-        }
-        case "measure": {
-          const up = d.pts[1].p >= d.pts[0].p;
-          const c = up ? "#2962FF" : "#FF1744";
-          const x = Math.min(S[0].x, S[1].x);
-          const y = Math.min(S[0].y, S[1].y);
-          const w = Math.abs(S[1].x - S[0].x);
-          const h = Math.abs(S[1].y - S[0].y);
-          ctx.fillStyle = rgba(c, 0.14);
-          ctx.fillRect(x, y, w, h);
-          ctx.strokeStyle = c;
-          ctx.lineWidth = 1.5;
-          const mx = x + w / 2;
-          const my = y + h / 2;
-          line({ x: mx, y: S[0].y }, { x: mx, y: S[1].y });
-          arrowHead({ x: mx, y: S[0].y }, { x: mx, y: S[1].y });
-          line({ x: S[0].x, y: my }, { x: S[1].x, y: my });
-          arrowHead({ x: S[0].x, y: my }, { x: S[1].x, y: my });
-          const diff = d.pts[1].p - d.pts[0].p;
-          const pctV = (diff / d.pts[0].p) * 100;
-          const bars = Math.round((d.pts[1].t - d.pts[0].t) / secsRef.current);
-          const sign = diff >= 0 ? "+" : "";
-          const l1 = `${sign}${fmtP(diff)} (${sign}${pctV.toFixed(2)}%)`;
-          const l2 = `${bars} bars, ${fmtDur(d.pts[1].t - d.pts[0].t)}`;
-          const ly = up ? y - 34 : y + h + 8;
-          pill(l1, mx, ly + 10, c, "#fff", "center");
-          pill(l2, mx, ly + 32, "#1c1c1c", "#fff", "center");
-          break;
-        }
-        case "text": {
-          const box = pill(d.text || "Text", S[0].x, S[0].y, rgba(d.color === "#FFFFFF" ? "#2a2a2a" : d.color, 0.95), d.color === "#FFFFFF" ? "#fff" : "#000");
-          textBoxes.set(d.id, box);
-          break;
-        }
-      }
-
-      // text label for any line / zone the AI (or a saved drawing) carries
-      if (d.text && d.type !== "text" && d.type !== "liquidity" && d.type !== "measure" && d.type !== "brush" && !isRR(d.type)) {
-        const fg = LIGHT_COLORS.includes(col.toUpperCase()) ? "#000" : "#fff";
-        const bg = rgba(col, 0.92);
-        const label = d.text;
-        ctx.setLineDash([]);
-        if (d.type === "hline") pill(label, plotW - 8, S[0].y - 13, bg, fg, "right");
-        else if (d.type === "vline") pill(label, S[0].x + 6, 16, bg, fg);
-        else if (d.type === "fib") pill(label, Math.min(S[0].x, S[1].x), Math.min(S[0].y, S[1].y) - 14, bg, fg);
-        else if (d.type === "channel") pill(label, S[0].x + 4, S[0].y - 14, bg, fg);
-        else if (d.type === "rect" || d.type === "ellipse")
-          pill(label, Math.min(S[0].x, S[1].x) + 6, Math.min(S[0].y, S[1].y) + 14, bg, fg);
-        else pill(label, (S[0].x + S[1].x) / 2, (S[0].y + S[1].y) / 2 - 14, bg, fg, "center");
-      }
-      ctx.setLineDash([]);
+      ctx.restore();
     };
 
     const draw = () => {
@@ -1557,127 +616,82 @@ function useDrawingTools({
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      const base = all();
-      const list = draftRef.current ? [...base, draftRef.current.d] : base;
+      hits = [];
+
+      const g = geometry();
+      if (!g) return;
+      const { b, xl, wd, ye, yt, ys } = g;
+      const isLong = b.side.toUpperCase() === "BUY";
+      const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
+      const GREEN = "#00E676";
+      const RED = "#FF1744";
+      const BLUE = isLong ? "#3b82f6" : RED;
 
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, plotW, plotH);
       ctx.clip();
-      for (const d of list) drawOne(d, plotW, plotH);
+
+      const level = (y: number, color: string, dash: number[]) => {
+        ctx.setLineDash(dash);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        line({ x: 0, y }, { x: plotW, y });
+        ctx.setLineDash([]);
+      };
+
+      if (yt != null) {
+        ctx.fillStyle = "rgba(0,230,118,0.14)";
+        ctx.fillRect(xl, Math.min(ye, yt), wd, Math.abs(yt - ye));
+        level(yt, GREEN, [5, 4]);
+      }
+      if (ys != null) {
+        ctx.fillStyle = "rgba(255,23,68,0.14)";
+        ctx.fillRect(xl, Math.min(ye, ys), wd, Math.abs(ys - ye));
+        level(ys, RED, [5, 4]);
+      }
+      level(ye, BLUE, []);
+
+      const entrySegs: { text: string; act: string; solid?: boolean; fg?: string }[] = [
+        { text: `${isLong ? "Long" : "Short"} ${b.qty}`, act: "box", solid: true, fg: "#fff" },
+      ];
+      if (b.executed && b.pnl != null) entrySegs.push({ text: usd(b.pnl), act: "box", fg: b.pnl >= 0 ? GREEN : RED });
+      if (b.editable && yt == null && b.tp <= 0) entrySegs.push({ text: "TP", act: "add-tp", fg: GREEN });
+      if (b.editable && ys == null && b.sl <= 0) entrySegs.push({ text: "SL", act: "add-sl", fg: RED });
+      if (!b.executed || b.canClose) entrySegs.push({ text: "✕", act: "x-entry" });
+      tag(ye, BLUE, entrySegs);
+
+      const exit = (kind: Kind, y: number, price: number, pnl: number, color: string) => {
+        const segs = [
+          { text: `${kind.toUpperCase()} ${fmtP(price)}`, act: b.editable ? `drag-${kind}` : "box", solid: true },
+          { text: usd(pnl), act: b.editable ? `drag-${kind}` : "box" },
+        ];
+        if (b.editable) segs.push({ text: "✕", act: `x-${kind}`, solid: false });
+        tag(y, color, segs);
+      };
+      if (yt != null) exit("tp", yt, b.tp, b.tpPnl, GREEN);
+      if (ys != null) exit("sl", ys, b.sl, b.slPnl, RED);
+
+      // AI confidence + reason, only when the box is clicked
+      if (selectedRef.current && !drag && b.confidence !== undefined) {
+        aiCard(`${b.confidence}%`, b.reason ?? "", xl + wd / 2, ye, plotW, plotH);
+      }
       ctx.restore();
 
-      // price-axis tags for horizontal lines
-      for (const d of list) {
-        if (d.type !== "hline") continue;
-        const S = screenPts(d);
-        if (!S || S[0].y < 0 || S[0].y > plotH) continue;
-        pill(fmtP(d.pts[0].p), plotW + 2, S[0].y, d.color, d.color === "#FFFFFF" ? "#000" : "#fff");
-      }
-
-      // handles for the selected drawing
-      const sel = base.find((d) => d.id === selectedRef.current);
-      if (sel && !sel.locked) {
-        const S = screenPts(sel);
-        if (S) {
-          for (const hd of getHandles(sel, S, plotW, plotH)) {
-            ctx.beginPath();
-            ctx.arc(hd.x, hd.y, 5, 0, Math.PI * 2);
-            ctx.fillStyle = "#0d0d0d";
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = isRR(sel.type) ? "#fff" : sel.color;
-            ctx.setLineDash([]);
-            ctx.stroke();
-          }
-        }
-      }
-    };
-
-    /* ---- creation flow ---- */
-
-    const finalize = (d: Drawing) => {
-      drawingsRef.current = [...drawingsRef.current, d];
-      selectedRef.current = d.id;
-      if (!stayRef.current) {
-        toolRef.current = "cursor";
-        setToolState("cursor");
-      }
-      commit();
-    };
-
-    const setDraftPt = (dr: Draft, p: Pt) => {
-      const d = dr.d;
-      if (isRR(d.type)) {
-        d.pts[1] = { t: p.t, p: p.p };
-        d.pts[2] = { t: p.t, p: 2 * d.pts[0].p - p.p };
-      } else if (d.type === "channel") {
-        if (dr.idx === 1) {
-          d.pts[1] = { ...p };
-          d.pts[2] = { ...p };
-        } else d.pts[2] = { ...p };
-      } else d.pts[dr.idx] = { ...p };
-    };
-
-    const advance = (dr: Draft, p: Pt) => {
-      setDraftPt(dr, p);
-      dr.idx++;
-      dr.gesture = false;
-      if (dr.idx >= dr.need) {
-        if (isRR(dr.d.type)) {
-          const entry = dr.d.pts[0];
-          if (Math.abs(dr.d.pts[1].t - entry.t) < secsRef.current) {
-            const endT = entry.t + secsRef.current * 20;
-            dr.d.pts[1] = { ...dr.d.pts[1], t: endT };
-            dr.d.pts[2] = { ...dr.d.pts[2], t: endT };
-          }
-          if (Math.abs(dr.d.pts[1].p - entry.p) / entry.p < 0.0005) {
-            const isLong = dr.d.type === "long";
-            dr.d.pts[1] = { ...dr.d.pts[1], p: entry.p * (isLong ? 1.01 : 0.99) };
-            dr.d.pts[2] = { ...dr.d.pts[2], p: entry.p * (isLong ? 0.99 : 1.01) };
-          }
-        }
-        draftRef.current = null;
-        finalize(dr.d);
-      }
-      dirtyRef.current = true;
-    };
-
-    const toolDown = (p: Pt, x: number, y: number) => {
-      const tl = toolRef.current as DrawTool;
-      const meta = TOOL_META[tl];
-      const dr = draftRef.current;
-      if (dr) {
-        advance(dr, p);
-        return;
-      }
-      if (tl === "brush") {
-        const bd: Drawing = { id: uid(), type: "brush", pts: [{ ...p }], color: meta.color, width: 2 };
-        draftRef.current = { d: bd, idx: 1, need: 0, downX: x, downY: y, gesture: true, brush: true, lastX: x, lastY: y };
-        dirtyRef.current = true;
-        return;
-      }
-      const n = tl === "channel" || isRR(tl) ? 3 : meta.clicks === 1 ? 1 : 2;
-      const d: Drawing = {
-        id: uid(),
-        type: tl,
-        pts: Array.from({ length: n }, () => ({ ...p })),
-        color: meta.color,
-        width: 2,
+      // price tags on the right axis
+      const axis = (y: number | null, price: number, color: string, fg: string) => {
+        if (y == null || y < 0 || y > plotH) return;
+        ctx.fillStyle = color;
+        ctx.fillRect(plotW, y - 9, w - plotW, 18);
+        ctx.fillStyle = fg;
+        ctx.font = FONT;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(fmtP(price), plotW + (w - plotW) / 2, y + 0.5);
       };
-      if (tl === "text") {
-        toolRef.current = "cursor";
-        setToolState("cursor");
-        setTextDraft({ pt: p, initial: "" });
-        dirtyRef.current = true;
-        return;
-      }
-      if (meta.clicks === 1) {
-        finalize(d);
-        return;
-      }
-      draftRef.current = { d, idx: 1, need: meta.clicks, downX: x, downY: y, gesture: true };
-      dirtyRef.current = true;
+      axis(ye, b.entry, BLUE, "#fff");
+      axis(yt, b.tp, GREEN, "#000");
+      axis(ys, b.sl, RED, "#fff");
     };
 
     /* ---- pointer / keyboard ---- */
@@ -1688,44 +702,39 @@ function useDrawingTools({
       const { plotW, plotH } = dims();
       if (x > plotW || y > plotH) return; // axes belong to the chart
 
-      if (toolRef.current !== "cursor") {
-        const p = fromScreen(x, y, magnetRef.current && toolRef.current !== "brush");
-        if (!p) return;
-        swallow = true;
-        e.preventDefault();
-        e.stopPropagation();
-        toolDown(p, x, y);
-        return;
-      }
-
-      const hit = hitTest(x, y);
-      if (!hit) {
+      const act = hitAt(x, y);
+      if (!act) {
         if (selectedRef.current) {
-          selectedRef.current = null;
+          selectedRef.current = false;
           bump();
         }
         return;
       }
+
       swallow = true;
       e.preventDefault();
       e.stopPropagation();
-      if (selectedRef.current !== hit.id) {
-        selectedRef.current = hit.id;
-        bump();
+      const b = boxRef.current!;
+
+      if (act === "x-entry") {
+        if (b.executed) cbRef.current.onCloseTrade?.();
+        else removeTrade();
+        return;
       }
-      const d = all().find((q) => q.id === hit.id)!;
-      const startP = fromScreen(x, y, false);
-      if (!d.locked && startP && (!d.linked || hit.handle > 0)) {
-        drag = {
-          id: d.id,
-          handle: hit.handle,
-          startPts: d.pts.map((q) => ({ ...q })),
-          startP,
-          sx: x,
-          sy: y,
-          moved: false,
-          linked: !!d.linked,
-        };
+      if (act === "x-tp" || act === "x-sl") {
+        const kind = act.slice(2) as Kind;
+        b[kind] = 0;
+        cbRef.current.onEdit?.({ [kind]: 0 });
+        cbRef.current.onCommit?.(kind, 0);
+        dirtyRef.current = true;
+        return;
+      }
+      if (act !== "box") {
+        const [verb, kind] = act.split("-") as [string, Kind];
+        drag = { kind, moved: false, added: verb === "add", sy: y, from: b[kind] };
+      } else if (!selectedRef.current) {
+        selectedRef.current = true;
+        bump();
       }
       dirtyRef.current = true;
     };
@@ -1738,120 +747,52 @@ function useDrawingTools({
       const { x, y } = rel(e);
 
       if (drag) {
-        const d = all().find((q) => q.id === drag!.id);
-        if (!d) return;
-        if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 3) return;
-        if (d.linked) {
-          const price = series.coordinateToPrice(y) as number | null;
-          if (price == null) return;
-          drag.moved = true;
-          moveLinked(d, drag.handle, price);
-          dirtyRef.current = true;
-          return;
-        }
-        if (drag.handle >= 0) {
-          const p = fromScreen(x, y, magnetRef.current);
-          if (!p) return;
-          applyHandle(d, drag.handle, p);
-        } else {
-          const cur = fromScreen(x, y, false);
-          if (!cur) return;
-          const dt = cur.t - drag.startP.t;
-          const dp = cur.p - drag.startP.p;
-          d.pts = drag.startPts.map((q) => ({ t: q.t + dt, p: q.p + dp }));
-        }
+        if (!drag.moved && Math.abs(y - drag.sy) < 3) return;
+        const price = series.coordinateToPrice(y) as number | null;
+        if (price == null) return;
         drag.moved = true;
+        setLevel(drag.kind, price);
         dirtyRef.current = true;
         return;
       }
 
-      const dr = draftRef.current;
-      if (dr) {
-        if (dr.brush) {
-          if (Math.hypot(x - (dr.lastX ?? x), y - (dr.lastY ?? y)) > 2.5) {
-            const bp = fromScreen(x, y, false);
-            if (bp) {
-              dr.d.pts.push(bp);
-              dr.lastX = x;
-              dr.lastY = y;
-              dirtyRef.current = true;
-            }
-          }
-          return;
-        }
-        const p = fromScreen(x, y, magnetRef.current);
-        if (p) {
-          setDraftPt(dr, p);
-          dirtyRef.current = true;
-        }
-        return;
-      }
-
-      if (toolRef.current === "cursor") {
-        const inside = container.contains(e.target as Node);
-        container.classList.toggle("dt-hover", inside && !!hitTest(x, y));
-      } else container.classList.remove("dt-hover");
+      const act = container.contains(e.target as Node) ? hitAt(x, y) : null;
+      container.classList.toggle("dt-grab", !!act?.startsWith("drag"));
+      container.classList.toggle("dt-hover", !!act && !act.startsWith("drag"));
     };
 
+    // the order is only sent to Binance when the drag is released
     const onUp = (e: PointerEvent) => {
       swallow = false;
-      const { x, y } = rel(e);
-
-      if (drag) {
-        if (drag.moved && !drag.linked) commit();
-        drag = null;
-        dirtyRef.current = true;
-        return;
+      const d = drag;
+      drag = null;
+      const b = boxRef.current;
+      if (!d || !b) return;
+      if (e.type === "pointercancel") {
+        b[d.kind] = d.from;
+        cbRef.current.onEdit?.({ [d.kind]: d.from });
+      } else {
+        if (d.added && !d.moved) setLevel(d.kind, defaultLevel(d.kind));
+        if (d.moved || d.added) cbRef.current.onCommit?.(d.kind, b[d.kind]);
       }
-
-      const dr = draftRef.current;
-      if (dr && dr.brush) {
-        draftRef.current = null;
-        if (dr.d.pts.length >= 2) finalize(dr.d);
-        else dirtyRef.current = true;
-        return;
-      }
-      if (dr && dr.gesture) {
-        // click-drag creation: releasing after a drag places the second point
-        if (dr.idx === 1 && Math.hypot(x - dr.downX, y - dr.downY) > 8) {
-          const p = fromScreen(x, y, magnetRef.current);
-          if (p) advance(dr, p);
-        }
-        dr.gesture = false;
-      }
+      dirtyRef.current = true;
     };
 
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement | null)?.isContentEditable) return;
 
-      if (e.key === "Escape") {
-        draftRef.current = null;
-        if (toolRef.current !== "cursor") {
-          toolRef.current = "cursor";
-          setToolState("cursor");
-        }
-        if (selectedRef.current) selectedRef.current = null;
+      if (e.key === "Escape" && selectedRef.current) {
+        selectedRef.current = false;
         bump();
         return;
       }
       if ((e.key === "Delete" || e.key === "Backspace") && selectedRef.current) {
-        const d = all().find((q) => q.id === selectedRef.current);
-        if (d && (!d.locked || d.linked)) {
+        const b = boxRef.current;
+        if (b && !b.executed) {
           e.preventDefault();
-          removeSelected();
+          removeTrade();
         }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
-        e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
-        e.preventDefault();
-        redo();
       }
     };
 
@@ -1911,910 +852,69 @@ function useDrawingTools({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready]);
 
-  const selected =
-    (selectedRef.current === LINKED_ID
-      ? linkedRef.current
-      : drawingsRef.current.find((d) => d.id === selectedRef.current)) ?? null;
-
   return {
-    tool,
-    setTool,
-    magnet,
-    setMagnet,
-    stay,
-    setStay,
-    locked,
-    setLocked,
-    hidden,
-    setHidden,
-    selected,
-    updateSelected,
-    removeSelected,
-    clearAll,
-    undo,
-    redo,
-    count: drawingsRef.current.length,
-    setLinkedTrade,
-    closeLinked,
-    applyAiDrawings,
-    textDraft,
-    submitText,
-    cancelText,
-    editText,
+    setTrade,
   };
 }
 
-/* ---- toolbar UI ---- */
+/* ---------------- chart ---------------- */
 
-type DrawingApi = ReturnType<typeof useDrawingTools>;
+const DEFAULT_INTERVAL = "30s";
+const TIMEFRAMES = ["30s", "1m", "5m", "15m", "1h", "4h", "1d"];
 
-const tbBtn =
-  "relative flex items-center justify-center w-9 h-9 shrink-0 rounded-lg text-white/60 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer";
-const tbActive = "bg-zinc-900 text-white hover:bg-zinc-800 hover:text-white";
-const tbDivider = "shrink-0 w-px h-6 mx-1 bg-white/10 md:w-6 md:h-px md:mx-0 md:my-1";
-const LIGHT_SWATCHES = ["#FFFFFF", "#00E676", "#FFB300", "#00B8D4"];
+const INTERVAL_SECS: Record<string, number> = {
+  "30s": 30,
+  "1m": 60,
+  "5m": 300,
+  "15m": 900,
+  "1h": 3600,
+  "4h": 14400,
+  "1d": 86400,
+};
 
-function useIsDesktop() {
-  const [desktop, setDesktop] = useState(true);
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
-    const update = () => setDesktop(mq.matches);
-    update();
-    mq.addEventListener("change", update);
-    return () => mq.removeEventListener("change", update);
-  }, []);
-  return desktop;
-}
+// how many past candles are visible when the chart loads (zoomed in)
+const VISIBLE_BARS = 15;
+const FUTURE_BARS = 7;
 
-const COLLAPSE_KEY = "richacle:toolbar:collapsed";
+type RawKline = [number, string, string, string, string, string, ...unknown[]];
 
-const DrawingToolbar = memo(function DrawingToolbar({ api }: { api: DrawingApi }) {
-  const isDesktop = useIsDesktop();
-  const [collapsed, setCollapsed] = useState(false);
-  const [lastInGroup, setLastInGroup] = useState<Record<string, DrawTool>>(() =>
-    Object.fromEntries(TOOL_GROUPS.map((g) => [g.id, g.tools[0]]))
-  );
-  const [flyout, setFlyout] = useState<{ id: string; top: number; left: number } | null>(null);
-  const flyRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    try {
-      setCollapsed(localStorage.getItem(COLLAPSE_KEY) === "1");
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    if (!flyout) return;
-    const handler = (e: Event) => {
-      const t = e.target as Node;
-      if (flyRef.current?.contains(t) || barRef.current?.contains(t)) return;
-      setFlyout(null);
-    };
-    document.addEventListener("mousedown", handler);
-    document.addEventListener("touchstart", handler, { passive: true });
-    return () => {
-      document.removeEventListener("mousedown", handler);
-      document.removeEventListener("touchstart", handler);
-    };
-  }, [flyout]);
-
-  const toggleBar = () => {
-    setFlyout(null);
-    if (!collapsed) api.setTool("cursor");
-    setCollapsed((v) => {
-      try {
-        localStorage.setItem(COLLAPSE_KEY, v ? "0" : "1");
-      } catch {}
-      return !v;
-    });
-  };
-
-  const pick = (groupId: string, t: DrawTool) => {
-    setLastInGroup((p) => ({ ...p, [groupId]: t }));
-    api.setTool(api.tool === t ? "cursor" : t);
-    setFlyout(null);
-  };
-
-  const openFlyout = (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (flyout?.id === id) return setFlyout(null);
-    const r = e.currentTarget.getBoundingClientRect();
-    if (isDesktop) {
-      setFlyout({ id, top: Math.max(8, Math.min(r.top - 6, window.innerHeight - 280)), left: r.right + 10 });
+// Binance futures has no 30s kline, so 1s klines are grouped into 30s candles (gaps filled flat)
+const aggregateKlines = (raw: RawKline[], secs: number): Candle[] => {
+  const out: Candle[] = [];
+  for (const k of raw) {
+    const bucket = Math.floor(k[0] / 1000 / secs) * secs;
+    const o = parseFloat(k[1]);
+    const h = parseFloat(k[2]);
+    const l = parseFloat(k[3]);
+    const c = parseFloat(k[4]);
+    const v = parseFloat(k[5]);
+    const last = out[out.length - 1];
+    if (last && last.time === bucket) {
+      last.high = Math.max(last.high, h);
+      last.low = Math.min(last.low, l);
+      last.close = c;
+      last.volume += v;
     } else {
-      setFlyout({ id, top: r.bottom + 8, left: Math.max(8, Math.min(r.left - 20, window.innerWidth - 232)) });
-    }
-  };
-
-  const group = TOOL_GROUPS.find((g) => g.id === flyout?.id);
-  const pos = "absolute z-20 left-0 top-[72px]";
-
-  if (collapsed) {
-    return (
-      <div className={cn(pos, "p-1 rounded-xl bg-[#0d0d0d] shadow-2xl")}>
-        <button title="Show drawing tools" aria-label="Show drawing tools" onClick={toggleBar} className={tbBtn}>
-          <ToolIcon id="trend" />
-        </button>
-      </div>
-    );
-  }
-
-  const util = (active: boolean, onClick: () => void, title: string, icon: React.ReactNode, danger?: boolean) => (
-    <button
-      title={title}
-      aria-label={title}
-      onClick={onClick}
-      className={cn(tbBtn, active && tbActive, danger && "hover:text-[#FF1744]")}
-    >
-      {icon}
-    </button>
-  );
-
-  return (
-    <>
-      <div
-        ref={barRef}
-        className={cn(
-  pos,
-  "flex flex-col items-center gap-0.5 p-1 rounded-2xl bg-[#0d0d0d] shadow-2xl dt-noscroll",
-  "overflow-x-hidden overflow-y-auto",
-  "max-w-[calc(100%-1rem)] md:max-w-none",
-  "max-h-[calc(100%-96px)]"
-)}
-      >
-        <button title="Hide toolbar" aria-label="Hide toolbar" onClick={toggleBar} className={tbBtn}>
-          <ChevronLeft size={17} />
-        </button>
-
-        <div className={tbDivider} />
-
-        <button
-          title="Cursor (Esc)"
-          aria-label="Cursor"
-          onClick={() => api.setTool("cursor")}
-          className={cn(tbBtn, api.tool === "cursor" && tbActive)}
-        >
-          <ToolIcon id="cursor" />
-        </button>
-
-        <div className={tbDivider} />
-
-        {TOOL_GROUPS.map((g) => {
-          const current = lastInGroup[g.id];
-          const active = g.tools.includes(api.tool as DrawTool);
-          const shown = active ? (api.tool as DrawTool) : current;
-          const multi = g.tools.length > 1;
-          return (
-            <div key={g.id} className="flex items-center shrink-0">
-              <button
-                title={TOOL_META[shown].label}
-                aria-label={TOOL_META[shown].label}
-                onClick={() => pick(g.id, shown)}
-                className={cn(tbBtn, multi && "rounded-r-none", active && tbActive)}
-              >
-                <ToolIcon id={shown} />
-              </button>
-              {multi && (
-                <button
-                  aria-label={`${g.label} menu`}
-                  onClick={(e) => openFlyout(g.id, e)}
-                  className={cn(
-                    "h-9 w-4 flex items-center justify-center rounded-r-lg text-white/30 hover:text-white hover:bg-zinc-900 cursor-pointer transition-colors",
-                    active && "bg-zinc-900 text-white/80"
-                  )}
-                >
-                  <ChevronRight size={11} className="rotate-90 md:rotate-0" />
-                </button>
-              )}
-            </div>
-          );
-        })}
-
-        <div className={tbDivider} />
-
-        {util(api.magnet, () => api.setMagnet(!api.magnet), "Magnet (snap to OHLC)", <Magnet size={17} />)}
-        {util(
-          api.stay,
-          () => api.setStay(!api.stay),
-          "Keep drawing",
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M5 19L19 5" />
-            <circle cx="5" cy="19" r="1.8" />
-            <path d="M15 19h6M18 16v6" />
-          </svg>
-        )}
-        {util(api.locked, () => api.setLocked(!api.locked), api.locked ? "Unlock drawings" : "Lock drawings", api.locked ? <Lock size={17} /> : <Unlock size={17} />)}
-        {util(api.hidden, () => api.setHidden(!api.hidden), api.hidden ? "Show drawings" : "Hide drawings", api.hidden ? <EyeOff size={17} /> : <Eye size={17} />)}
-
-        <div className={tbDivider} />
-
-        {util(false, api.undo, "Undo (Ctrl+Z)", <Undo2 size={17} />)}
-        {util(false, api.redo, "Redo (Ctrl+Shift+Z)", <Redo2 size={17} />)}
-        {util(false, api.clearAll, "Remove all drawings", <Trash2 size={17} />, true)}
-      </div>
-
-      {flyout && group && (
-        <div
-          ref={flyRef}
-          style={{ top: flyout.top, left: flyout.left }}
-          className="fixed z-50 w-56 rounded-xl bg-[#0d0d0d] shadow-2xl p-1.5"
-        >
-          <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-white/35">{group.label}</div>
-          {group.tools.map((t) => (
-            <button
-              key={t}
-              onClick={() => pick(group.id, t)}
-              className={cn(
-                "w-full flex items-center gap-3 px-2.5 py-2.5 rounded-lg text-left text-[13px] font-medium text-white/80 hover:bg-zinc-900 hover:text-white transition-colors cursor-pointer",
-                api.tool === t && "bg-zinc-900 text-white"
-              )}
-            >
-              <ToolIcon id={t} size={17} />
-              <span className="flex-1">{TOOL_META[t].label}</span>
-              {api.tool === t && <Check size={14} />}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
-  );
-});
-
-const dockPos =
-  "absolute inset-x-0 mx-auto w-fit bottom-10 md:bottom-12 max-w-[calc(100%-1rem)] rounded-2xl bg-[#0d0d0d] shadow-2xl";
-
-const DrawingStyleBar = memo(function DrawingStyleBar({ api }: { api: DrawingApi }) {
-  const d = api.selected;
-  if (!d || api.textDraft) return null;
-
-  if (d.linked && d.trade) {
-    return (
-      <div className={cn(dockPos, "z-20 flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll")}>
-        <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
-          Trade position, {d.type === "long" ? "Long" : "Short"}
-        </span>
-        <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-        {d.trade.executed ? (
-          <button
-            onClick={api.closeLinked}
-            disabled={!d.trade.canClose}
-            className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-[#FF1744] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          >
-            Close position
-          </button>
-        ) : (
-          <>
-            {!d.locked && (
-              <span className="px-2 shrink-0 text-[11px] text-white/40 whitespace-nowrap hidden sm:inline">
-                Drag target or stop to adjust
-              </span>
-            )}
-            <button
-              title="Remove (Del)"
-              aria-label="Remove trade box"
-              onClick={api.removeSelected}
-              className={cn(tbBtn, "w-8 h-8 hover:text-[#FF1744]")}
-            >
-              <Trash2 size={15} />
-            </button>
-          </>
-        )}
-      </div>
-    );
-  }
-
-  const colorable = !isRR(d.type) && d.type !== "measure";
-  const widthable = !isRR(d.type) && d.type !== "text" && d.type !== "measure";
-
-  return (
-    <div className={cn(dockPos, "z-20 flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll")}>
-      <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
-        {TOOL_META[d.type].label}
-      </span>
-
-      {colorable && (
-        <>
-          <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-          <div className="flex items-center gap-1.5 px-1 shrink-0">
-            {PALETTE.map((c) => (
-              <button
-                key={c}
-                aria-label={`Color ${c}`}
-                disabled={d.locked}
-                onClick={() => api.updateSelected({ color: c })}
-                style={{ background: c }}
-                className="w-6 h-6 shrink-0 rounded-md flex items-center justify-center cursor-pointer transition-transform hover:scale-110 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {d.color === c && (
-                  <Check size={14} strokeWidth={3} className={LIGHT_SWATCHES.includes(c) ? "text-black" : "text-white"} />
-                )}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {widthable && (
-        <>
-          <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-          <div className="flex items-center shrink-0">
-            {[1, 2, 3, 4].map((w) => (
-              <button
-                key={w}
-                aria-label={`Width ${w}`}
-                disabled={d.locked}
-                onClick={() => api.updateSelected({ width: w })}
-                className={cn(
-                  "w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed",
-                  d.width === w && "bg-zinc-600 hover:bg-zinc-600"
-                )}
-              >
-                <span className="block w-4 rounded-sm bg-white" style={{ height: w }} />
-              </button>
-            ))}
-          </div>
-        </>
-      )}
-
-      {d.type === "text" && (
-        <button
-          disabled={d.locked}
-          onClick={api.editText}
-          className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-white cursor-pointer disabled:opacity-40"
-        >
-          Edit
-        </button>
-      )}
-
-      <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-      <button
-        title={d.locked ? "Unlock" : "Lock"}
-        onClick={() => api.updateSelected({ locked: !d.locked })}
-        className={cn(tbBtn, "w-8 h-8", d.locked && tbActive)}
-      >
-        {d.locked ? <Lock size={15} /> : <Unlock size={15} />}
-      </button>
-      <button
-        title="Delete (Del)"
-        disabled={d.locked}
-        onClick={api.removeSelected}
-        className={cn(tbBtn, "w-8 h-8 hover:text-[#FF1744] disabled:opacity-40 disabled:cursor-not-allowed")}
-      >
-        <Trash2 size={15} />
-      </button>
-    </div>
-  );
-});
-
-const TextEditor = memo(function TextEditor({ api }: { api: DrawingApi }) {
-  const td = api.textDraft;
-  const [value, setValue] = useState("");
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (!td) return;
-    setValue(td.initial);
-    const id = setTimeout(() => inputRef.current?.focus(), 30);
-    return () => clearTimeout(id);
-  }, [td]);
-
-  if (!td) return null;
-
-  return (
-    <div className={cn(dockPos, "z-30 flex items-center gap-1.5 p-1.5")}>
-      <input
-        ref={inputRef}
-        value={value}
-        maxLength={120}
-        placeholder="Type your note"
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            api.submitText(value);
-          } else if (e.key === "Escape") api.cancelText();
-        }}
-        className="h-9 w-48 sm:w-64 md:w-72 min-w-0 px-3 rounded-lg bg-zinc-900 text-[16px] md:text-[13px] text-white placeholder:text-white/30 outline-none"
-      />
-      <button
-        onClick={api.cancelText}
-        className="h-9 px-3 shrink-0 rounded-lg text-[12px] font-semibold text-white/60 hover:text-white hover:bg-zinc-800 cursor-pointer"
-      >
-        Cancel
-      </button>
-      <button
-        onClick={() => api.submitText(value)}
-        disabled={!value.trim()}
-        className="h-9 px-4 shrink-0 rounded-lg text-[12px] font-semibold bg-zinc-600 text-white hover:bg-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-      >
-        {td.editId ? "Save" : "Add"}
-      </button>
-    </div>
-  );
-});
-
-/* =====================================================================
-   INDICATORS  (overlays + RSI / MACD panes on the same chart)
-   ===================================================================== */
-
-type FlagId = "vol" | "bb" | "vwap" | "rsi" | "macd";
-
-interface IndicatorState {
-  vol: boolean;
-  bb: boolean;
-  vwap: boolean;
-  rsi: boolean;
-  macd: boolean;
-  ema: number[]; // any periods, e.g. [9, 21]
-  sma: number[];
-}
-
-const INDICATOR_DEFAULTS: IndicatorState = {
-  vol: false,
-  bb: false,
-  vwap: false,
-  rsi: false,
-  macd: false,
-  ema: [],
-  sma: [],
-};
-
-const MA_PRESETS = { ema: [9, 21, 50, 200], sma: [20] };
-const MA_COLORS: Record<number, string> = {
-  9: "#FFB300",
-  12: "#FF5252", // <-- add any period + hex color
-  20: "#FFB300",
-  21: "#2962FF",
-  50: "#00B8D4",
-  200: "#E040FB",
-};
-const MA_FALLBACK = ["#B388FF", "#FF9100", "#00B8D4", "#FFB300"];
-const maColor = (n: number) => MA_COLORS[n] ?? MA_FALLBACK[n % MA_FALLBACK.length];
-
-const FLAG_ROWS: { id: FlagId; label: string; group: "Overlays" | "Panels"; color: string }[] = [
-  { id: "bb", label: "Bollinger Bands 20, 2", group: "Overlays", color: "#00B8D4" },
-  { id: "vwap", label: "VWAP (daily)", group: "Overlays", color: "#FF9100" },
-  { id: "vol", label: "Volume", group: "Panels", color: "#00E676" },
-  { id: "rsi", label: "RSI 14", group: "Panels", color: "#B388FF" },
-  { id: "macd", label: "MACD 12, 26, 9", group: "Panels", color: "#2962FF" },
-];
-
-type Num = number | null;
-
-const calcSma = (v: number[], n: number): Num[] => {
-  const out: Num[] = Array(v.length).fill(null);
-  let s = 0;
-  for (let i = 0; i < v.length; i++) {
-    s += v[i];
-    if (i >= n) s -= v[i - n];
-    if (i >= n - 1) out[i] = s / n;
-  }
-  return out;
-};
-
-const calcEma = (v: Num[], n: number): Num[] => {
-  const out: Num[] = Array(v.length).fill(null);
-  const k = 2 / (n + 1);
-  const seed: number[] = [];
-  let prev: number | null = null;
-  for (let i = 0; i < v.length; i++) {
-    const x = v[i];
-    if (x == null) continue;
-    if (prev == null) {
-      seed.push(x);
-      if (seed.length === n) {
-        prev = seed.reduce((a, b) => a + b, 0) / n;
-        out[i] = prev;
-      }
-    } else {
-      prev = x * k + prev * (1 - k);
-      out[i] = prev;
-    }
-  }
-  return out;
-};
-
-const calcRsi = (v: number[], n = 14): Num[] => {
-  const out: Num[] = Array(v.length).fill(null);
-  if (v.length <= n) return out;
-  let gain = 0;
-  let loss = 0;
-  for (let i = 1; i <= n; i++) {
-    const d = v[i] - v[i - 1];
-    if (d >= 0) gain += d;
-    else loss -= d;
-  }
-  gain /= n;
-  loss /= n;
-  out[n] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
-  for (let i = n + 1; i < v.length; i++) {
-    const d = v[i] - v[i - 1];
-    gain = (gain * (n - 1) + (d > 0 ? d : 0)) / n;
-    loss = (loss * (n - 1) + (d < 0 ? -d : 0)) / n;
-    out[i] = loss === 0 ? 100 : 100 - 100 / (1 + gain / loss);
-  }
-  return out;
-};
-
-const PANEL_H = 0.2;
-
-function useIndicators(
-  chartRef: React.MutableRefObject<LightweightCharts.IChartApi | null>,
-  seriesRef: React.MutableRefObject<LightweightCharts.ISeriesApi<"Candlestick"> | null>,
-  candlesRef: React.MutableRefObject<Candle[]>
-) {
-  const [state, setState] = useState<IndicatorState>(INDICATOR_DEFAULTS);
-  const [values, setValues] = useState<{ rsi?: number; macd?: number; signal?: number; hist?: number }>({});
-  const stateRef = useRef(state);
-  stateRef.current = state;
-
-  const seriesMap = useRef<Record<string, LightweightCharts.ISeriesApi<any>>>({});
-  const ownerChart = useRef<LightweightCharts.IChartApi | null>(null);
-
-  const sync = useCallback(() => {
-    const chart = chartRef.current;
-    const main = seriesRef.current;
-    if (!chart || !main) return;
-
-    if (ownerChart.current !== chart) {
-      seriesMap.current = {};
-      ownerChart.current = chart;
-    }
-
-    const on = stateRef.current;
-    const map = seriesMap.current;
-    const c = candlesRef.current;
-
-    const panels = (["rsi", "macd"] as const).filter((k) => on[k]);
-    const n = panels.length;
-
-    main.priceScale().applyOptions({
-      scaleMargins: { top: 0.12, bottom: 0.08 + PANEL_H * n + (on.vol ? 0.1 : 0) },
-    });
-
-    const ensure = (key: string, enabled: boolean, make: () => LightweightCharts.ISeriesApi<any>) => {
-      if (enabled && !map[key]) map[key] = make();
-      if (!enabled && map[key]) {
-        try {
-          chart.removeSeries(map[key]);
-        } catch {}
-        delete map[key];
-      }
-      return map[key];
-    };
-
-    const line = (color: string, scaleId?: string, width: 1 | 2 = 1) => () =>
-      chart.addLineSeries({
-        color,
-        lineWidth: width,
-        priceLineVisible: false,
-        lastValueVisible: false,
-        crosshairMarkerVisible: false,
-        ...(scaleId ? { priceScaleId: scaleId } : {}),
-      });
-
-    const toLine = (arr: Num[]) => {
-      const out: { time: LightweightCharts.UTCTimestamp; value: number }[] = [];
-      for (let i = 0; i < arr.length; i++) {
-        const v = arr[i];
-        if (v != null && c[i]) out.push({ time: c[i].time, value: v });
-      }
-      return out;
-    };
-
-    const closes = c.map((x) => x.close);
-
-    /* moving averages: any period, created and removed on demand */
-    const wantMa = new Set<string>([...on.ema.map((p) => `ema${p}`), ...on.sma.map((p) => `sma${p}`)]);
-    for (const key of Object.keys(map)) {
-      if (/^(ema|sma)\d+$/.test(key) && !wantMa.has(key)) {
-        try {
-          chart.removeSeries(map[key]);
-        } catch {}
-        delete map[key];
-      }
-    }
-    for (const p of on.ema) ensure(`ema${p}`, true, line(maColor(p)))?.setData(toLine(calcEma(closes, p)));
-    for (const p of on.sma) ensure(`sma${p}`, true, line(maColor(p)))?.setData(toLine(calcSma(closes, p)));
-
-    const bbU = ensure("bbU", on.bb, line("#00B8D4"));
-    const bbM = ensure("bbM", on.bb, line("rgba(0,184,212,0.5)"));
-    const bbL = ensure("bbL", on.bb, line("#00B8D4"));
-    if (on.bb && bbU && bbM && bbL) {
-      const mid = calcSma(closes, 20);
-      const up: Num[] = [];
-      const lo: Num[] = [];
-      for (let i = 0; i < closes.length; i++) {
-        const m = mid[i];
-        if (m == null) {
-          up.push(null);
-          lo.push(null);
-          continue;
+      if (last) {
+        for (let t = last.time + secs; t < bucket; t += secs) {
+          out.push({
+            time: t as LightweightCharts.UTCTimestamp,
+            open: last.close,
+            high: last.close,
+            low: last.close,
+            close: last.close,
+            volume: 0,
+          });
         }
-        let sq = 0;
-        for (let j = i - 19; j <= i; j++) sq += (closes[j] - m) ** 2;
-        const sd = Math.sqrt(sq / 20);
-        up.push(m + 2 * sd);
-        lo.push(m - 2 * sd);
       }
-      bbU.setData(toLine(up));
-      bbM.setData(toLine(mid));
-      bbL.setData(toLine(lo));
+      out.push({ time: bucket as LightweightCharts.UTCTimestamp, open: o, high: h, low: l, close: c, volume: v });
     }
-
-    const vw = ensure("vwap", on.vwap, line("#FF9100"));
-    if (on.vwap && vw) {
-      const out: Num[] = [];
-      let pv = 0;
-      let vv = 0;
-      let day = -1;
-      for (const x of c) {
-        const d = Math.floor(x.time / 86400);
-        if (d !== day) {
-          day = d;
-          pv = 0;
-          vv = 0;
-        }
-        pv += ((x.high + x.low + x.close) / 3) * x.volume;
-        vv += x.volume;
-        out.push(vv > 0 ? pv / vv : null);
-      }
-      vw.setData(toLine(out));
-    }
-
-    /* volume (overlay at the bottom of the main region) */
-    const vol = ensure("vol", on.vol, () =>
-      chart.addHistogramSeries({
-        priceFormat: { type: "volume" },
-        priceScaleId: "vol",
-        priceLineVisible: false,
-        lastValueVisible: false,
-      })
-    );
-    if (on.vol && vol) {
-      chart.priceScale("vol").applyOptions({
-        scaleMargins: { top: 1 - PANEL_H * n - 0.12, bottom: PANEL_H * n },
-      });
-      vol.setData(
-        c.map((x) => ({
-          time: x.time,
-          value: x.volume,
-          color: x.close >= x.open ? "rgba(0,230,118,0.35)" : "rgba(255,23,68,0.35)",
-        }))
-      );
-    }
-
-    /* separate panes: RSI / MACD */
-    const region = (id: "rsi" | "macd") => {
-      const i = panels.indexOf(id);
-      const top = 1 - PANEL_H * (n - i);
-      return { top: top + 0.025, bottom: 1 - (top + PANEL_H) + 0.01 };
-    };
-
-    const rsiS = ensure("rsi", on.rsi, () => {
-      const s = chart.addLineSeries({
-        color: "#B388FF",
-        lineWidth: 1,
-        priceScaleId: "rsi",
-        priceLineVisible: false,
-        lastValueVisible: false,
-        crosshairMarkerVisible: false,
-        autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }),
-      });
-      s.createPriceLine({ price: 70, color: "rgba(255,255,255,0.25)", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false });
-      s.createPriceLine({ price: 30, color: "rgba(255,255,255,0.25)", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: false });
-      return s;
-    });
-    let lastRsi: number | undefined;
-    if (on.rsi && rsiS) {
-      chart.priceScale("rsi").applyOptions({ scaleMargins: region("rsi") });
-      const r = calcRsi(closes, 14);
-      rsiS.setData(toLine(r));
-      lastRsi = r[r.length - 1] ?? undefined;
-    }
-
-    const mH = ensure("macdH", on.macd, () =>
-      chart.addHistogramSeries({ priceScaleId: "macd", priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "price", precision: 4, minMove: 0.0001 } })
-    );
-    const mL = ensure("macdL", on.macd, line("#2962FF", "macd"));
-    const mS = ensure("macdS", on.macd, line("#FF9100", "macd"));
-    let lm: Num = null;
-    let ls: Num = null;
-    let lh: Num = null;
-    if (on.macd && mH && mL && mS) {
-      chart.priceScale("macd").applyOptions({ scaleMargins: region("macd") });
-      const e12 = calcEma(closes, 12);
-      const e26 = calcEma(closes, 26);
-      const macd: Num[] = e12.map((v, i) => (v != null && e26[i] != null ? v - (e26[i] as number) : null));
-      const sig = calcEma(macd, 9);
-      const hist: Num[] = macd.map((v, i) => (v != null && sig[i] != null ? v - (sig[i] as number) : null));
-      mL.setData(toLine(macd));
-      mS.setData(toLine(sig));
-      mH.setData(
-        hist
-          .map((v, i) =>
-            v != null && c[i]
-              ? { time: c[i].time, value: v, color: v >= 0 ? "rgba(0,230,118,0.6)" : "rgba(255,23,68,0.6)" }
-              : null
-          )
-          .filter(Boolean) as { time: LightweightCharts.UTCTimestamp; value: number; color: string }[]
-      );
-      lm = macd[macd.length - 1];
-      ls = sig[sig.length - 1];
-      lh = hist[hist.length - 1];
-    }
-
-    setValues((prev) => {
-      const next = { rsi: lastRsi, macd: lm ?? undefined, signal: ls ?? undefined, hist: lh ?? undefined };
-      return prev.rsi === next.rsi && prev.macd === next.macd && prev.signal === next.signal && prev.hist === next.hist
-        ? prev
-        : next;
-    });
-  }, [chartRef, seriesRef, candlesRef]);
-
-  useEffect(() => {
-    sync();
-  }, [state, sync]);
-
-  const toggleFlag = useCallback((id: FlagId) => setState((s) => ({ ...s, [id]: !s[id] })), []);
-
-  const toggleMa = useCallback(
-    (kind: "ema" | "sma", p: number) =>
-      setState((s) => ({
-        ...s,
-        [kind]: s[kind].includes(p) ? s[kind].filter((x) => x !== p) : [...s[kind], p].sort((a, b) => a - b),
-      })),
-    []
-  );
-
-  // AI sets the whole indicator selection at once
-  const apply = useCallback((ai: NonNullable<AiChart["indicators"]>) => {
-    const clean = (a?: number[]) =>
-      Array.from(new Set((a ?? []).map((x) => Math.round(Number(x))).filter((x) => x >= 2 && x <= 400)))
-        .sort((x, y) => x - y)
-        .slice(0, 4);
-    setState({
-      vol: !!ai.vol,
-      bb: !!ai.bb,
-      vwap: !!ai.vwap,
-      rsi: !!ai.rsi,
-      macd: !!ai.macd,
-      ema: clean(ai.ema),
-      sma: clean(ai.sma),
-    });
-  }, []);
-
-  const panels = (["rsi", "macd"] as const)
-    .filter((k) => state[k])
-    .map((id, i, arr) => ({
-      id,
-      top: 1 - PANEL_H * (arr.length - i),
-      height: PANEL_H,
-    }));
-
-  return { state, toggleFlag, toggleMa, apply, sync, values, panels };
-}
-
-const IndicatorMenu = memo(function IndicatorMenu({
-  state,
-  onToggleFlag,
-  onToggleMa,
-}: {
-  state: IndicatorState;
-  onToggleFlag: (id: FlagId) => void;
-  onToggleMa: (kind: "ema" | "sma", p: number) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ top: 0, left: 0, width: 272 });
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const outside = (e: Event) => {
-      const t = e.target as Node;
-      if (btnRef.current?.contains(t) || menuRef.current?.contains(t)) return;
-      setOpen(false);
-    };
-    const close = () => setOpen(false);
-    document.addEventListener("mousedown", outside);
-    document.addEventListener("touchstart", outside, { passive: true });
-    window.addEventListener("resize", close);
-    return () => {
-      document.removeEventListener("mousedown", outside);
-      document.removeEventListener("touchstart", outside);
-      window.removeEventListener("resize", close);
-    };
-  }, [open]);
-
-  const toggleOpen = () => {
-    if (!open && btnRef.current) {
-      const r = btnRef.current.getBoundingClientRect();
-      const width = Math.min(272, window.innerWidth - 16);
-      setPos({
-        top: r.bottom + 8,
-        left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)),
-        width,
-      });
-    }
-    setOpen((v) => !v);
-  };
-
-  const emaList = Array.from(new Set([...MA_PRESETS.ema, ...state.ema])).sort((a, b) => a - b);
-  const smaList = Array.from(new Set([...MA_PRESETS.sma, ...state.sma])).sort((a, b) => a - b);
-
-  const overlays = [
-    ...emaList.map((p) => ({ key: `ema${p}`, label: `EMA ${p}`, color: maColor(p), on: state.ema.includes(p), toggle: () => onToggleMa("ema", p) })),
-    ...smaList.map((p) => ({ key: `sma${p}`, label: `SMA ${p}`, color: maColor(p), on: state.sma.includes(p), toggle: () => onToggleMa("sma", p) })),
-    ...FLAG_ROWS.filter((r) => r.group === "Overlays").map((r) => ({
-      key: r.id,
-      label: r.label,
-      color: r.color,
-      on: state[r.id],
-      toggle: () => onToggleFlag(r.id),
-    })),
-  ];
-  const panelRows = FLAG_ROWS.filter((r) => r.group === "Panels").map((r) => ({
-    key: r.id,
-    label: r.label,
-    color: r.color,
-    on: state[r.id],
-    toggle: () => onToggleFlag(r.id),
-  }));
-
-  const renderRows = (rows: { key: string; label: string; color: string; on: boolean; toggle: () => void }[]) =>
-    rows.map((row) => (
-      <button
-        key={row.key}
-        onClick={row.toggle}
-        className={cn(
-          "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-[13px] font-medium text-white/80 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer",
-          row.on && "bg-zinc-900 text-white"
-        )}
-      >
-        {row.color && <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: row.color }} />}
-
-        <span className="flex-1">{row.label}</span>
-        {row.on && <Check size={14} />}
-      </button>
-    ));
-
-  return (
-    <div className="relative pointer-events-auto">
-      <button
-        ref={btnRef}
-        onClick={toggleOpen}
-        className={cn(
-          "flex items-center gap-1.5 p-2 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer",
-          open && "text-white"
-        )}
-      >
-        <Activity size={14} />
-        <span className="hidden sm:inline">Indicators</span>
-      </button>
-
-      {open && (
-        <div
-          ref={menuRef}
-          style={{ top: pos.top, left: pos.left, width: pos.width, maxHeight: `calc(100vh - ${pos.top + 16}px)` }}
-          className="fixed z-50 flex flex-col gap-1 overflow-y-auto dt-noscroll rounded-2xl bg-[#0d0d0d] shadow-2xl p-1.5"
-        >
-          <div className="px-3 pt-2 pb-1 text-[11px] font-semibold text-white/35">Overlays</div>
-          {renderRows(overlays)}
-          <div className="px-3 pt-2 pb-1 text-[11px] font-semibold text-white/35">Panels</div>
-          {renderRows(panelRows)}
-        </div>
-      )}
-    </div>
-  );
-});
-
-/* ───────────────────────── CHART ───────────────────────── */
+  }
+  return out;
+};
 
 const AdvancedChart = memo(function AdvancedChart({
   tradeLines,
-  aiChart = null,
   onPriceUpdate,
   symbol = "BTC/USDT",
   onSymbolChange,
@@ -2826,46 +926,34 @@ const AdvancedChart = memo(function AdvancedChart({
   isExecuted = false,
   canAdjustTpSl = false,
   onTpSlChange,
+  onTpSlCommit,
   simPrice,
 }: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
   const seriesRef = useRef<LightweightCharts.ISeriesApi<"Candlestick"> | null>(null);
-  const latestTradeLinesRef = useRef<TradeLines | null>(tradeLines);
-  latestTradeLinesRef.current = tradeLines;
-
-  // candles currently on screen (real history + live candle + simulated candles), without the empty future bars
   const candlesRef = useRef<Candle[]>([]);
   const currentChartTimeRef = useRef<number>(Math.floor(Date.now() / 1000));
   const tradeOpenTimeRef = useRef<number | null>(null);
   const hadTradeLinesRef = useRef(false);
-  const lastCandleRef = useRef<Candle | null>(null);
-  const simPriceRef = useRef<number | null>(null);
-  const simRef = useRef<{
-    baseTime: number;
-    ticks: number;
-    startIdx: number;
-    candles: Candle[];
-    avgVol: number;
-  } | null>(null);
-  const simRunningRef = useRef(false);
-  const lastTradeRunningRef = useRef(false);
 
   const container = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const simPriceRef = useRef<number | null>(null);
+  const simRef = useRef<{ baseTime: number; ticks: number; startIdx: number; candles: Candle[]; avgVol: number } | null>(null);
+  const simRunningRef = useRef(false);
+  const lastTradeRunningRef = useRef(false);
+  const latestLinesRef = useRef(tradeLines);
+  latestLinesRef.current = tradeLines;
 
-  const [interval, setInterval] = useState("15m");
+  const [interval, setInterval] = useState(DEFAULT_INTERVAL);
   const [isChartReady, setIsChartReady] = useState(false);
-  const [futureCandlesBox] = useState(44);
   const [livePrice, setLivePrice] = useState<number | null>(null);
 
-  const timeframes = ["1m", "5m", "15m", "1h", "4h", "1d"];
+  const secsRef = useRef(INTERVAL_SECS[interval] || 30);
+  secsRef.current = INTERVAL_SECS[interval] || 30;
 
-  const secsRef = useRef(INTERVAL_SECS[interval] || 900);
-  secsRef.current = INTERVAL_SECS[interval] || 900;
-
-  const indicators = useIndicators(chartInstance, seriesRef, candlesRef);
-  const drawing = useDrawingTools({
+  const tradeBox = useTradeBox({
     chartRef: chartInstance,
     seriesRef,
     candlesRef,
@@ -2873,31 +961,18 @@ const AdvancedChart = memo(function AdvancedChart({
     canvasRef,
     secsRef,
     ready: isChartReady,
-    symbol,
-    onLinkedEdit: onTpSlChange,
-    onLinkedRemove: onRemoveTrade,
-    onLinkedClose: onClose,
+    onEdit: onTpSlChange,
+    onCommit: onTpSlCommit,
+    onRemove: onRemoveTrade,
+    onCloseTrade: onClose,
   });
-  const { setLinkedTrade, applyAiDrawings } = drawing;
-  const { apply: applyIndicators } = indicators;
-
-  // AI signal -> indicators + support/resistance/liquidity/fib drawings (applied once per signal)
-  const appliedSeqRef = useRef(0);
-  useEffect(() => {
-    if (!aiChart || !isChartReady) return;
-    const seq = aiChart.seq ?? 0;
-    if (seq === appliedSeqRef.current) return;
-    if (aiChart.symbol && aiChart.symbol !== symbol) return; // wait until the chart switched symbol
-    appliedSeqRef.current = seq;
-    if (aiChart.indicators) applyIndicators(aiChart.indicators);
-    applyAiDrawings(aiChart.drawings ?? []);
-  }, [aiChart, symbol, isChartReady, applyIndicators, applyAiDrawings]);
+  const { setTrade } = tradeBox;
 
   useEffect(() => {
     onIntervalChange?.(interval);
   }, [interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // create the chart once
+  // create the chart once; ResizeObserver keeps it correct when the layout changes
   useEffect(() => {
     if (!container.current) return;
 
@@ -2906,7 +981,7 @@ const AdvancedChart = memo(function AdvancedChart({
       grid: { vertLines: { color: "rgba(255,255,255,0.05)" }, horzLines: { color: "rgba(255,255,255,0.05)" } },
       width: container.current.clientWidth,
       height: container.current.clientHeight,
-      timeScale: { timeVisible: true, borderVisible: false },
+      timeScale: { timeVisible: true, secondsVisible: true, borderVisible: false },
       rightPriceScale: { borderVisible: false },
     });
 
@@ -2940,16 +1015,22 @@ const AdvancedChart = memo(function AdvancedChart({
     };
   }, []);
 
-  // history + real Binance live feed (reloads only when symbol / timeframe changes)
+  // load candles + websocket
   useEffect(() => {
     if (!isChartReady || !seriesRef.current) return;
 
     let isCurrent = true;
-    const intervalSecs = INTERVAL_SECS[interval] || 900;
-    const binanceSymbol = symbol.replace("/", "").toUpperCase();
+    let raf = 0;
+    let latestPrice: number | null = null;
 
+    seriesRef.current.setData([]);
+    candlesRef.current = [];
     simRef.current = null;
     simRunningRef.current = false;
+
+    const sym = symbol.replace("/", "").toUpperCase();
+    const secs = INTERVAL_SECS[interval] || 30;
+    const is30s = interval === "30s";
 
     if (wsRef.current) {
       wsRef.current.onmessage = null;
@@ -2960,12 +1041,11 @@ const AdvancedChart = memo(function AdvancedChart({
     const restBase = "https://fapi.binance.com/fapi/v1";
     const wsBase = "fstream.binance.com/market";
 
-    type BinanceKline = [number, string, string, string, string, string, number, string, number, string, string, string];
-
     const withFuture = (arr: Candle[]) => {
       const last = arr[arr.length - 1];
-      const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
-        time: (last.time + intervalSecs * (i + 1)) as LightweightCharts.UTCTimestamp,
+      if (!last) return arr;
+      const future = Array.from({ length: FUTURE_BARS }, (_, i) => ({
+        time: (last.time + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
         open: last.close,
         high: last.close,
         low: last.close,
@@ -2974,141 +1054,211 @@ const AdvancedChart = memo(function AdvancedChart({
       return [...arr, ...future];
     };
 
-    seriesRef.current.setData([]);
-    candlesRef.current = [];
-    indicators.sync();
+    const render = () => {
+      if (!isCurrent || !seriesRef.current) return;
+      seriesRef.current.setData(withFuture(candlesRef.current));
+    };
 
-    fetch(`${restBase}/klines?symbol=${binanceSymbol}&interval=${interval}&limit=300`)
-      .then((res) => res.json())
-      .then((raw: BinanceKline[]) => {
-        if (!isCurrent || !Array.isArray(raw) || raw.length === 0) return;
+    // zoomed in: only the latest bars + the empty space for the trade box
+    const zoom = () => {
+      const len = candlesRef.current.length;
+      if (!len) return;
+      chartInstance.current?.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, len - VISIBLE_BARS),
+        to: len + FUTURE_BARS,
+      });
+    };
 
-        const data: Candle[] = raw.map((c) => ({
-          time: (c[0] / 1000) as LightweightCharts.UTCTimestamp,
-          open: parseFloat(c[1]),
-          high: parseFloat(c[2]),
-          low: parseFloat(c[3]),
-          close: parseFloat(c[4]),
-          volume: parseFloat(c[5]),
-        }));
+    // while the demo price runs, the real feed no longer drives the chart
+    const simulating = () => simPriceRef.current != null || simRef.current != null;
 
-        if (seriesRef.current) {
-          candlesRef.current = data;
-          lastCandleRef.current = data[data.length - 1];
-          seriesRef.current.setData(withFuture(data));
-          chartInstance.current?.timeScale().fitContent();
-          indicators.sync();
-        }
+    const pushPrice = (p: number) => {
+      if (simulating()) return;
+      currentChartTimeRef.current = candlesRef.current[candlesRef.current.length - 1]?.time ?? currentChartTimeRef.current;
+      onPriceUpdate(String(p)); // full precision, so low-priced coins are not rounded
+      setLivePrice(p);
+    };
 
-        const socket = new WebSocket(`wss://${wsBase}/ws/${binanceSymbol.toLowerCase()}@kline_${interval}`);
-        wsRef.current = socket;
-
-        socket.onmessage = (event) => {
+    /* ---------- 30s: 1s spot klines for history, futures trades for live ---------- */
+    const start30s = async () => {
+      try {
+        const rows: RawKline[] = [];
+        let endTime: number | undefined;
+        for (let page = 0; page < 3; page++) {
+          const url = `https://api.binance.com/api/v3/klines?symbol=${sym}&interval=1s&limit=1000${endTime ? `&endTime=${endTime}` : ""}`;
+          const res = await fetch(url);
+          const raw = await res.json();
           if (!isCurrent) return;
+          if (!Array.isArray(raw) || raw.length === 0) break;
+          rows.unshift(...(raw as RawKline[]));
+          endTime = (raw[0] as RawKline)[0] - 1;
+        }
+        candlesRef.current = aggregateKlines(rows, secs);
+      } catch {
+        candlesRef.current = [];
+      }
+      if (!isCurrent) return;
 
-          const k = JSON.parse(event.data).k;
-          const close = parseFloat(k.c);
-          const candle: Candle = {
-            time: (k.t / 1000) as LightweightCharts.UTCTimestamp,
-            open: parseFloat(k.o),
-            high: parseFloat(k.h),
-            low: parseFloat(k.l),
-            close,
-            volume: parseFloat(k.v),
-          };
-          lastCandleRef.current = candle;
+      if (candlesRef.current.length) {
+        render();
+        zoom();
+      }
 
-          // once the simulation has taken over, the real feed only keeps lastCandleRef fresh
-          if (simPriceRef.current != null || simRef.current) return;
+      const socket = new WebSocket(`wss://${wsBase}/ws/${sym.toLowerCase()}@aggTrade`);
+      wsRef.current = socket;
 
-          currentChartTimeRef.current = k.t / 1000;
-          onPriceUpdate(close.toFixed(2));
-          setLivePrice(close);
+      const flush = () => {
+        raf = 0;
+        if (!isCurrent) return;
+        render();
+        if (latestPrice !== null) pushPrice(latestPrice);
+      };
 
-          if (seriesRef.current) {
-            try {
-              const arr = candlesRef.current;
-              const last = arr[arr.length - 1];
-              if (last && last.time === candle.time) arr[arr.length - 1] = candle;
-              else arr.push(candle);
-              seriesRef.current.setData(withFuture(arr));
-              indicators.sync();
-            } catch {
-              console.warn("Socket update skipped: chart re-loading");
+      socket.onmessage = (event) => {
+        if (!isCurrent || simulating()) return;
+        const m = JSON.parse(event.data);
+        const p = parseFloat(m.p);
+        const q = parseFloat(m.q);
+        if (!Number.isFinite(p)) return;
+
+        const bucket = Math.floor(m.T / 1000 / secs) * secs;
+        const arr = candlesRef.current;
+        const last = arr[arr.length - 1];
+
+        if (last && last.time === bucket) {
+          last.high = Math.max(last.high, p);
+          last.low = Math.min(last.low, p);
+          last.close = p;
+          last.volume += q;
+        } else {
+          if (last) {
+            for (let t = last.time + secs; t < bucket; t += secs) {
+              arr.push({
+                time: t as LightweightCharts.UTCTimestamp,
+                open: last.close,
+                high: last.close,
+                low: last.close,
+                close: last.close,
+                volume: 0,
+              });
             }
           }
-        };
-      })
-      .catch((e) => console.error("Chart load error:", e));
+          arr.push({ time: bucket as LightweightCharts.UTCTimestamp, open: p, high: p, low: p, close: p, volume: q });
+          if (arr.length === 1) {
+            render();
+            zoom();
+          }
+        }
+
+        latestPrice = p;
+        if (!raf) raf = requestAnimationFrame(flush);
+      };
+    };
+
+    /* ---------- other timeframes: normal futures klines + kline stream ---------- */
+    const startKlines = () => {
+      fetch(`${restBase}/klines?symbol=${sym}&interval=${interval}&limit=300`)
+        .then((res) => res.json())
+        .then((raw: RawKline[]) => {
+          if (!isCurrent || !Array.isArray(raw) || raw.length === 0) return;
+
+          candlesRef.current = raw.map((c) => ({
+            time: (c[0] / 1000) as LightweightCharts.UTCTimestamp,
+            open: parseFloat(c[1]),
+            high: parseFloat(c[2]),
+            low: parseFloat(c[3]),
+            close: parseFloat(c[4]),
+            volume: parseFloat(c[5]),
+          }));
+          render();
+          zoom();
+
+          const socket = new WebSocket(`wss://${wsBase}/ws/${sym.toLowerCase()}@kline_${interval}`);
+          wsRef.current = socket;
+
+          socket.onmessage = (event) => {
+            if (!isCurrent || simulating()) return;
+
+            const k = JSON.parse(event.data).k;
+            const candleTime = (k.t / 1000) as LightweightCharts.UTCTimestamp;
+            const candle: Candle = {
+              time: candleTime,
+              open: parseFloat(k.o),
+              high: parseFloat(k.h),
+              low: parseFloat(k.l),
+              close: parseFloat(k.c),
+              volume: parseFloat(k.v),
+            };
+
+            const arr = candlesRef.current;
+            const last = arr[arr.length - 1];
+            if (last && last.time === candleTime) arr[arr.length - 1] = candle;
+            else arr.push(candle);
+
+            render();
+            pushPrice(candle.close);
+          };
+        })
+        .catch(() => {});
+    };
+
+    if (is30s) start30s();
+    else startKlines();
 
     return () => {
       isCurrent = false;
+      if (raf) cancelAnimationFrame(raf);
       if (wsRef.current) {
+        wsRef.current.onmessage = null;
         wsRef.current.close();
         wsRef.current = null;
       }
     };
   }, [isChartReady, symbol, interval]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // draw the simulated price as realistic candles (kept after the trade closes)
+  // draw the demo price as candles (kept after the trade closes)
   useEffect(() => {
     simPriceRef.current = simPrice ?? null;
-
     if (simPrice == null) {
       simRunningRef.current = false;
       return;
     }
-    if (!seriesRef.current || !lastCandleRef.current) return;
+    const lastShown = candlesRef.current[candlesRef.current.length - 1];
+    if (!seriesRef.current || !lastShown) return;
 
-    const secs = INTERVAL_SECS[interval] || 900;
-
+    const secs = INTERVAL_SECS[interval] || 30;
     if (!simRef.current) {
       const vols = candlesRef.current.slice(-20).map((c) => c.volume);
-      const avgVol = vols.length ? vols.reduce((a, b) => a + b, 0) / vols.length : 0;
-      simRef.current = { baseTime: lastCandleRef.current.time, ticks: 0, startIdx: 0, candles: [], avgVol };
+      const avgVol = vols.reduce((a, b) => a + b, 0) / vols.length;
+      simRef.current = { baseTime: lastShown.time, ticks: 0, startIdx: 0, candles: [{ ...lastShown }], avgVol };
     }
     const sim = simRef.current;
 
-    const tradeRunning = !!latestTradeLinesRef.current;
-    const justEndedTrade = !tradeRunning && lastTradeRunningRef.current;
-    if (simRunningRef.current && lastTradeRunningRef.current !== tradeRunning) {
-      simRunningRef.current = false;
-    }
-    lastTradeRunningRef.current = tradeRunning;
-
-    const perCandle = tradeRunning ? SIM_TICKS_PER_CANDLE : IDLE_TICKS_PER_CANDLE;
+    const running = !!latestLinesRef.current;
+    const justEnded = !running && lastTradeRunningRef.current;
+    if (simRunningRef.current && lastTradeRunningRef.current !== running) simRunningRef.current = false;
+    lastTradeRunningRef.current = running;
+    const perCandle = running ? SIM_TICKS_PER_CANDLE : IDLE_TICKS_PER_CANDLE;
 
     if (!simRunningRef.current) {
       simRunningRef.current = true;
-      if (justEndedTrade && sim.candles.length > 0) {
-        const hold = 4 + Math.floor(Math.random() * 3);
+      if (justEnded) {
         sim.startIdx = sim.candles.length - 1;
-        sim.ticks = perCandle - hold;
+        sim.ticks = perCandle - (4 + Math.floor(Math.random() * 3));
       } else {
+        sim.startIdx = sim.candles.length - 1;
         sim.ticks = 0;
-        sim.startIdx = sim.candles.length;
       }
     }
 
     const step = Math.floor(sim.ticks / perCandle);
-    const idx = sim.startIdx + (tradeRunning ? Math.min(SIM_MAX_CANDLES - 1, step) : step);
+    const idx = sim.startIdx + (running ? Math.min(SIM_MAX_CANDLES - 1, step) : step);
     sim.ticks++;
 
     let candle = sim.candles[idx];
     if (!candle) {
-      if (idx === 0) {
-        candle = { ...lastCandleRef.current };
-      } else {
-        const open = sim.candles[idx - 1].close;
-        candle = {
-          time: (sim.baseTime + secs * idx) as LightweightCharts.UTCTimestamp,
-          open,
-          high: open,
-          low: open,
-          close: open,
-          volume: 0,
-        };
-      }
+      const open = sim.candles[idx - 1].close;
+      candle = { time: (sim.baseTime + secs * idx) as LightweightCharts.UTCTimestamp, open, high: open, low: open, close: open, volume: 0 };
       sim.candles[idx] = candle;
     }
     candle.high = Math.max(candle.high, simPrice);
@@ -3116,25 +1266,18 @@ const AdvancedChart = memo(function AdvancedChart({
     candle.close = simPrice;
     candle.volume += (sim.avgVol / perCandle) * rand(0.4, 1.6);
 
-    const real = candlesRef.current.filter((x) => x.time < sim.baseTime);
     const lastTime = sim.baseTime + secs * idx;
     currentChartTimeRef.current = lastTime;
-
-    const future = Array.from({ length: futureCandlesBox }, (_, i) => ({
+    candlesRef.current = [...candlesRef.current.filter((c) => c.time < sim.baseTime), ...sim.candles.filter(Boolean)];
+    const future = Array.from({ length: FUTURE_BARS }, (_, i) => ({
       time: (lastTime + secs * (i + 1)) as LightweightCharts.UTCTimestamp,
       open: simPrice,
       high: simPrice,
       low: simPrice,
       close: simPrice,
     }));
-
     setLivePrice(simPrice);
-    try {
-      const shown = [...real, ...sim.candles.filter(Boolean)];
-      candlesRef.current = shown;
-      seriesRef.current.setData([...shown, ...future]);
-      indicators.sync();
-    } catch {}
+    seriesRef.current.setData([...candlesRef.current, ...future]);
   }, [simPrice]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // remember when the trade box was first opened (its left edge)
@@ -3146,30 +1289,30 @@ const AdvancedChart = memo(function AdvancedChart({
     hadTradeLinesRef.current = !!tradeLines;
   }, [tradeLines]);
 
-  // trade (Quick Trade / AI setup) -> the same long/short box the toolbar draws
+  // trade (QuickTradeDemo) -> long/short box with entry, TP and SL
   useEffect(() => {
     if (!tradeLines || !Number.isFinite(tradeLines.entry) || tradeLines.entry <= 0) {
-      setLinkedTrade(null);
+      setTrade(null);
       return;
     }
 
     const { entry, side, amount = 0, leverage = 1 } = tradeLines;
     const isBuy = side.toUpperCase() === "BUY";
     const valid = (v: number) => Number.isFinite(v) && v > 0;
-    const tp = valid(tradeLines.tp) ? tradeLines.tp : entry;
-    const sl = valid(tradeLines.sl) ? tradeLines.sl : entry;
+    const tp = valid(tradeLines.tp) ? tradeLines.tp : 0; // 0 = not set
+    const sl = valid(tradeLines.sl) ? tradeLines.sl : 0;
     const pnlAt = (target: number) => amount * leverage * (isBuy ? (target - entry) / entry : (entry - target) / entry);
 
-    const secs = INTERVAL_SECS[interval] || 900;
+    const secs = INTERVAL_SECS[interval] || 30;
     const t0 = tradeOpenTimeRef.current ?? currentChartTimeRef.current;
 
-    setLinkedTrade({
+    setTrade({
       side,
       entry,
       tp,
       sl,
       t0,
-      t1: t0 + secs * futureCandlesBox,
+      t1: t0 + secs * FUTURE_BARS,
       editable: canAdjustTpSl,
       executed: isExecuted,
       canClose: !!canClose,
@@ -3177,21 +1320,20 @@ const AdvancedChart = memo(function AdvancedChart({
       tpPnl: pnlAt(tp),
       slPnl: pnlAt(sl),
       pnl: livePrice !== null ? pnlAt(livePrice) : null,
+      confidence: tradeLines.confidence,
+      reason: tradeLines.reason,
+      ref: isExecuted && livePrice ? livePrice : entry,
     });
-  }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, futureCandlesBox, setLinkedTrade]);
-
-  const fmtVal = (v?: number, d = 2) => (v === undefined ? "–" : v.toFixed(d));
+  }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, setTrade]);
 
   return (
     <div className="flex-1 min-h-0 w-full bg-black relative overflow-hidden flex flex-col">
       <style>{`
-        .dt-draw, .dt-draw * { cursor: crosshair !important; }
         .dt-hover, .dt-hover * { cursor: pointer !important; }
-        .dt-noscroll { scrollbar-width: none; }
-        .dt-noscroll::-webkit-scrollbar { display: none; }
+        .dt-grab, .dt-grab * { cursor: ns-resize !important; }
       `}</style>
 
-      <div className="absolute top-4 left-4 z-20 flex items-center gap-1 pointer-events-none bg-black p-2 rounded-xl">
+      <div className="absolute top-0 left-0 z-20 flex items-center gap-1 pointer-events-none p-2">
         <SymbolPicker symbol={symbol} onSelect={(s) => onSymbolChange?.(s)} disabled={symbolLocked} />
 
         <div className="pointer-events-auto">
@@ -3200,7 +1342,7 @@ const AdvancedChart = memo(function AdvancedChart({
               <SelectValue />
             </SelectTrigger>
             <SelectContent side="top" sideOffset={3} align="start" position="popper" className="text-white border-0">
-              {timeframes.map((tf) => (
+              {TIMEFRAMES.map((tf) => (
                 <SelectItem
                   key={tf}
                   value={tf}
@@ -3212,226 +1354,61 @@ const AdvancedChart = memo(function AdvancedChart({
             </SelectContent>
           </Select>
         </div>
-
-        <IndicatorMenu state={indicators.state} onToggleFlag={indicators.toggleFlag} onToggleMa={indicators.toggleMa} />
       </div>
 
       <div className="absolute inset-0 h-full w-full" ref={container} />
 
-      {/* drawing layer (never intercepts events; the engine listens on the chart container) */}
+      {/* trade box layer (never intercepts events; the engine listens on the chart container) */}
       <canvas ref={canvasRef} className="absolute inset-0 z-[5] h-full w-full pointer-events-none" />
-
-      {/* indicator pane separators + labels */}
-      {indicators.panels.length > 0 && (
-        <div className="absolute left-0 right-0 top-0 z-[4] pointer-events-none" style={{ bottom: 26 }}>
-          {indicators.panels.map((p) => (
-            <div
-              key={p.id}
-              className="absolute left-0 right-0 border-t border-white/10"
-              style={{ top: `${p.top * 100}%`, height: `${p.height * 100}%` }}
-            >
-              <div className="absolute left-3 md:left-20 top-1.5 flex items-center gap-2 text-[11px] font-semibold text-white/60">
-                {p.id === "rsi" ? (
-                  <>
-                    <span>RSI 14</span>
-                    <span className="text-[#B388FF]">{fmtVal(indicators.values.rsi)}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>MACD 12 26 9</span>
-                    <span className="text-[#2962FF]">{fmtVal(indicators.values.macd, 4)}</span>
-                    <span className="text-[#FF9100]">{fmtVal(indicators.values.signal, 4)}</span>
-                    <span
-                      className={cn(
-                        indicators.values.hist !== undefined && indicators.values.hist < 0
-                          ? "text-[#FF1744]"
-                          : "text-[#00E676]"
-                      )}
-                    >
-                      {fmtVal(indicators.values.hist, 4)}
-                    </span>
-                  </>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      <DrawingToolbar api={drawing} />
-      <DrawingStyleBar api={drawing} />
-      <TextEditor api={drawing} />
     </div>
   );
 });
 
-/* ---------------- model picker ---------------- */
+/* ---------------- URL signal ---------------- */
 
-interface ModelItem {
-  id: string;
-  name: string;
-  provider: string;
-  tag?: string;
+function parseSignal(params: URLSearchParams) {
+  const rawSymbol = params.get("symbol");
+  const side = params.get("side")?.toUpperCase();
+  const tp = parseFloat(params.get("tp") ?? "");
+  const sl = parseFloat(params.get("sl") ?? "");
+  const lev = parseInt(params.get("lev") ?? "10", 10);
+
+  if (!rawSymbol || (side !== "BUY" && side !== "SELL")) return null;
+  if (!isFinite(tp) || !isFinite(sl) || tp <= 0 || sl <= 0) return null;
+
+  const clean = rawSymbol.toUpperCase().replace(/[-_/]/g, "");
+  if (!clean.endsWith("USDT")) return null;
+
+  return {
+    symbol: `${clean.slice(0, -4)}/USDT`,
+    side,
+    take_profit: tp,
+    stop_loss: sl,
+    leverage: Math.min(125, Math.max(1, lev || 10)),
+  };
 }
 
-const MODELS: ModelItem[] = [
-  { id: "auto", name: "Auto", provider: "Richacle", tag: "Suggested" },
-  { id: "claude-fable-5.2", name: "Claude Fable 5.2", provider: "Anthropic" },
-  { id: "claude-opus-5.5", name: "Claude Opus 5.5", provider: "Anthropic" },
-  { id: "claude-sonnet-5.5", name: "Claude Sonnet 5.5", provider: "Anthropic" },
-  { id: "claude-haiku-5.5", name: "Claude Haiku 5.5", provider: "Anthropic" },
-  { id: "gpt-6.2-astra-pro", name: "GPT-6.2 Astra Pro", provider: "OpenAI", tag: "New" },
-  { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", provider: "OpenAI", tag: "New" },
-  { id: "gpt-6.2-sol-pro", name: "GPT-6.2 Sol Pro", provider: "OpenAI", tag: "New" },
-  { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", provider: "OpenAI", tag: "New" },
-  { id: "gemini-4-neon", name: "Gemini 4 Neon", provider: "Google", tag: "New" },
-  { id: "gemini-4-carbon", name: "Gemini 4 Carbon", provider: "Google" },
-  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "Google" },
-  { id: "gemini-4-argon", name: "Gemini 4 Argon", provider: "Google" },
-  { id: "grok-4.7", name: "Grok 4.7", provider: "xAI" },
-  { id: "grok-4.6", name: "Grok 4.6", provider: "xAI" },
-  { id: "deepseek-v4-pro-0813", name: "DeepSeek V4 Pro", provider: "DeepSeek" },
-  { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", provider: "DeepSeek" },
-  { id: "qwen4-max", name: "Qwen4 Max", provider: "Alibaba", tag: "New" },
-  { id: "kimi-k3.1-pro", name: "Kimi K3.1 Pro", provider: "Moonshot" },
-  { id: "glm-5.3", name: "GLM 5.3", provider: "Z.ai" },
-  { id: "mistral-large-4-0", name: "Mistral Large 4", provider: "Mistral" },
-];
+/* ---------------- demo navbar ---------------- */
 
-const SolidLock = ({ size = 14, className = "text-white" }: { size?: number; className?: string }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-    <path d="M7.9 10.5V8a4.1 4.1 0 0 1 8.2 0v2.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="butt" />
-    <rect x="5.6" y="10" width="12.8" height="10.8" rx="2.4" fill="currentColor" />
+const SERVER_IP = "15.252.188.100";
+const BINANCE_REF_LINK = "https://www.binance.com/register?ref=YCOBTLY6";
+const GMAIL_LINK = "mailto:richacle.ai@gmail.com";
+const fieldClass =
+  "w-full rounded-lg bg-white/5 px-3 py-2.5 text-sm text-white outline-none transition-colors placeholder:text-white/25 focus:bg-white/10";
+const labelClass = "px-1 text-[11px] uppercase tracking-wider text-white/40";
+const navBtnClass =
+  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-full text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white select-none";
+
+const randomKey = (n = 64) => {
+  const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  return Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join("");
+};
+
+const BinanceIcon = ({ className }: { className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <path d="M16.624 13.9202l2.7175 2.7154-7.353 7.353-7.353-7.352 2.7175-2.7164 4.6355 4.6595 4.6356-4.6595zm4.6366-4.6366L24 12l-2.7154 2.7164L18.5682 12l2.6924-2.7164zm-9.272.001l2.7163 2.6914-2.7164 2.7174v-.001L9.2721 12l2.7164-2.7154zm-9.2722-.001L5.4088 12l-2.6914 2.6924L0 12l2.7164-2.7164zM11.9885.0115l7.353 7.329-2.7174 2.7154-4.6356-4.6356-4.6355 4.6595-2.7174-2.7154 7.353-7.353z" />
   </svg>
 );
-
-const ModelPicker = memo(function ModelPicker({
-  value,
-  onSelect,
-  isVerified,
-  onLocked,
-}: {
-  value: string;
-  onSelect: (id: string) => void;
-  isVerified: boolean;
-  onLocked: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  const wrapRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  const current = MODELS.find((m) => m.id === value) ?? MODELS[0];
-
-  useEffect(() => {
-    if (open && window.matchMedia("(min-width: 768px)").matches) {
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
-  const filtered = React.useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return MODELS;
-    return MODELS.filter((m) => m.name.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q));
-  }, [query]);
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <button
-        onClick={() => setOpen((v) => !v)}
-        className="flex items-center gap-1 p-2 text-[11px] font-semibold text-white/70 hover:text-white transition-colors cursor-pointer"
-      >
-        {current.name}
-        <ChevronDown size={12} className={cn("transition-transform", open && "rotate-180")} />
-      </button>
-
-      {open && (
-        <div className="absolute bottom-full left-0 mb-2 w-64 z-50 rounded-2xl bg-black backdrop-blur-xl shadow-2xl overflow-hidden">
-          <div className="flex items-center gap-2 px-3 py-2 m-1.5 rounded-xl bg-white/5">
-            <Search size={13} className="text-white/40" />
-            <input
-              ref={inputRef}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search models"
-              className="select-text flex-1 bg-transparent outline-none text-[13px] text-white placeholder:text-white/30"
-            />
-            {query && (
-              <X size={13} onClick={() => setQuery("")} className="text-white/40 hover:text-white cursor-pointer" />
-            )}
-          </div>
-
-          <div className="max-h-64 overflow-y-auto custom-scrollbar px-1.5 pb-1.5">
-            {filtered.length === 0 && <div className="p-4 text-center text-xs text-white/40">No model found</div>}
-            {filtered.map((m) => {
-              const locked = m.id !== "auto" && !isVerified;
-              const selected = m.id === value;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => {
-                    if (locked) {
-                      setOpen(false);
-                      onLocked();
-                      return;
-                    }
-                    onSelect(m.id);
-                    setOpen(false);
-                    setQuery("");
-                  }}
-                  className={cn(
-                    "w-full flex items-center justify-between px-3 py-2 rounded-xl text-left hover:bg-white/5 transition-colors cursor-pointer",
-                    selected && "bg-white/5"
-                  )}
-                >
-                  <div className={cn("flex flex-col leading-snug", locked && "opacity-40")}>
-                    <span className="flex items-center gap-2 text-[13px] font-semibold text-white">
-                      {m.name}
-                      {m.tag && <span className="text-[10px] font-medium text-white/40">{m.tag}</span>}
-                    </span>
-                    <span className="text-[10px] text-white/30">{m.provider}</span>
-                  </div>
-                  {locked ? (
-                    <SolidLock size={13} className="text-white/50" />
-                  ) : selected ? (
-                    <Check size={14} className="text-white" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-});
-
-/* ───────────────────────── TRADE SETUP CARD (chat → Quick Trade) ───────────────────────── */
-
-function TradeSetupCard({ data, onApply, closeHref }: { data: any; onApply: (d: any) => void; closeHref: string }) {
-  const btn =
-    "h-10 w-full items-center justify-center rounded-xl bg-zinc-900 text-white font-semibold active:scale-[0.97] transition cursor-pointer";
-  return (
-    <div className="w-full rounded-2xl p-4 space-y-3">
-      <Link href={closeHref} onClick={() => onApply(data)} className={cn(btn, "flex md:hidden")}>
-        Set up trade
-      </Link>
-      <button onClick={() => onApply(data)} className={cn(btn, "hidden md:flex")}>
-        Set up trade
-      </button>
-    </div>
-  );
-}
-
-/* ───────────────────────── FAKE NAVBAR (same UI as dashboard Navbar) ───────────────────────── */
 
 function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: () => void }) {
   const [key, setKey] = useState("");
@@ -3440,8 +1417,8 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
   const [showTip, setShowTip] = useState(false);
 
   useEffect(() => {
-    setKey(randomKey(64));
-    setSecret(randomKey(64));
+    setKey(randomKey());
+    setSecret(randomKey());
   }, []);
 
   useEffect(() => {
@@ -3480,14 +1457,7 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
 
         <div className="space-y-1.5">
           <label className={labelClass}>API key</label>
-          <input
-            type="text"
-            autoComplete="off"
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-            placeholder="Paste your API key"
-            className={fieldClass}
-          />
+          <input type="text" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="Paste your API key" className={fieldClass} />
         </div>
 
         <div className="space-y-1.5">
@@ -3509,11 +1479,7 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
             <Tooltip open={showTip || undefined}>
               <TooltipTrigger asChild>
                 <button type="button" className="outline-none">
-                  <Info
-                    onClick={() => window.innerWidth < 768 && setShowTip((v) => !v)}
-                    size={12}
-                    className="text-white/30 transition-colors hover:text-white/70"
-                  />
+                  <Info onClick={() => window.innerWidth < 768 && setShowTip((v) => !v)} size={12} className="text-white/30 transition-colors hover:text-white/70" />
                 </button>
               </TooltipTrigger>
               <TooltipContent>
@@ -3521,7 +1487,6 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
               </TooltipContent>
             </Tooltip>
           </label>
-
           <div
             onClick={() => {
               navigator.clipboard.writeText(SERVER_IP);
@@ -3545,27 +1510,18 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
         <div className="space-y-2 border-t border-white/5 pt-3 text-center text-xs text-white/50">
           <p>
             No Binance account?{" "}
-            <a
-              href={BINANCE_REF_LINK}
-              target="_blank"
-              rel="noopener noreferrer sponsored"
-              className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
-            >
+            <a href={BINANCE_REF_LINK} target="_blank" rel="noopener noreferrer sponsored" className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
               Create one free
             </a>
           </p>
-          <p>
+          <p className="flex items-center gap-1">
             Need help?{" "}
             <a href={GMAIL_LINK} className="text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
               Support
-            </a>{" "}
-            ·{" "}
-            <button
-              type="button"
-              onClick={onDemo}
-              className="cursor-pointer text-white underline decoration-white/30 underline-offset-2 hover:decoration-white"
-            >
-              Watch step-by-step demo
+            </a>
+            <button type="button" onClick={onDemo} className="cursor-pointer flex items-center gap-1 text-white underline decoration-white/30 underline-offset-2 hover:decoration-white">
+            <Play size={13} className="fill-white text-white" />
+              How to connect Binance
             </button>
           </p>
         </div>
@@ -3577,7 +1533,6 @@ function FakeBinancePopover({ onClose, onDemo }: { onClose: () => void; onDemo: 
 function FakeNavbar({
   balanceInput,
   onBalanceChange,
-  isVerified,
   isExecuted,
   onPump,
   onDump,
@@ -3585,16 +1540,13 @@ function FakeNavbar({
 }: {
   balanceInput: string;
   onBalanceChange: (v: string) => void;
-  isVerified: boolean;
   isExecuted: boolean;
   onPump: () => void;
   onDump: () => void;
   onUpgrade: () => void;
 }) {
-  const pathname = usePathname();
   const [showBinance, setShowBinance] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
-
   const openDemo = () => {
     setShowBinance(false);
     setDemoOpen(true);
@@ -3602,30 +1554,15 @@ function FakeNavbar({
 
   return (
     <nav className="h-14 shrink-0 bg-black flex items-center justify-between px-3 md:px-12 border-b border-white/5 relative z-30">
-      {/* LOGO = PUMP (only while a trade is open) */}
+      {/* LOGO = PUMP while a trade is open */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img
-        onClick={() => isExecuted && onPump()}
-        className="h-8 md:h-10 cursor-pointer select-none"
-        src="/logo.png"
-        alt="Richacle"
-        draggable={false}
-      />
+      <img onClick={() => isExecuted && onPump()} className="h-8 md:h-10 cursor-pointer select-none" src="/logo.png" alt="Richacle" draggable={false} />
 
       <div className="relative">
-        <div className="flex items-center gap-1 ">
-          {/* Demo */}
-          <button
-            type="button"
-            onClick={openDemo}
-            aria-label="Watch demo"
-            className={`${navBtnClass} h-8 w-8 bg-white/[0.06] md:h-auto md:w-auto md:px-3.5 md:py-1.5`}
-          >
-            <Play size={13} className="fill-white text-white" />
-          </button>
+        <div className="flex items-center gap-1">
+          
 
-          {/* fake balance (editable) */}
-          <div className="flex items-center pl-2 text-sm font-medium text-white  sm:px-3 sm:text-base">
+          <div className="flex items-center pl-2 text-sm font-medium text-white sm:px-3 sm:text-base">
             <span className="mr-1">$</span>
             <input
               type="text"
@@ -3642,44 +1579,20 @@ function FakeNavbar({
             />
           </div>
 
-          {/* Binance (fake) */}
+          {/* BINANCE = DUMP while a trade is open, otherwise the connect popover */}
           <button
             type="button"
-            onClick={() => setShowBinance((v) => !v)}
-            aria-label="Connect Binance"
-            aria-expanded={showBinance}
+            onClick={() => (isExecuted ? onDump() : setShowBinance((v) => !v))}
+            aria-label="Binance"
             className={`${navBtnClass} px-2 py-1.5 md:px-3.5`}
           >
             <span className="hidden md:inline">Binance</span>
             <BinanceIcon className="h-5 w-5 text-white md:hidden" />
           </button>
 
-          {!isVerified && (
-            <button
-              type="button"
-              onClick={onUpgrade}
-              className="relative hidden sm:inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10"
-            >
-              Upgrade
-              <span className="absolute -right-0.5 -top-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-[11px]">
-                🎁
-              </span>
-            </button>
-          )}
-
-          {/* AGENT: opens the agent on mobile; while a trade is open a click = DUMP */}
-          <Link
-            href={`${pathname}?agent=true`}
-            onClick={(e) => {
-              if (isExecuted) {
-                e.preventDefault();
-                onDump();
-              }
-            }}
-            className={`${navBtnClass} px-2 py-1.5`}
-          >
-            Agent
-          </Link>
+          <button type="button" onClick={onUpgrade} className="relative hidden sm:inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-white/10">
+            Upgrade
+          </button>
         </div>
 
         <AnimatePresence>
@@ -3692,121 +1605,44 @@ function FakeNavbar({
   );
 }
 
-/* ───────────────────────── MAIN PAGE ───────────────────────── */
+/* ---------------- page ---------------- */
 
 function VibeTradingUIContent() {
+  const hasClosedRef = useRef(false);
+  const closingRef = useRef(false);
+  const liveLevelsRef = useRef({ tp: 0, sl: 0 }); // orders that really exist on Binance
+  const queueRef = useRef<Promise<void>>(Promise.resolve()); // TP / SL requests run one by one
+  const signalHandledRef = useRef(false);
+
   const searchParams = useSearchParams();
-  const pathname = usePathname();
 
-  // laptop layout = 3 fixed panels (AI trade | chart | agent), no dependence on responsive breakpoints
-  const [laptop, setLaptop] = useState(false);
-  useEffect(() => {
-    const calc = () => setLaptop(window.innerWidth >= 768);
-    calc();
-    window.addEventListener("resize", calc);
-    return () => window.removeEventListener("resize", calc);
-  }, []);
-
-  // fake paper balance (navbar, editable)
-  const [balanceInput, setBalanceInput] = useState("2571.38");
-  const balance = parseFloat(balanceInput) || 0;
-
-  const [prompt, setPrompt] = useState("");
-  const [messages, setMessages] = useState<Message[]>([]);
   const [isTrading, setIsTrading] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [isExecuted, setIsExecuted] = useState(false);
   const [activeLines, setActiveLines] = useState<TradeLines | null>(null);
-  const [chartTpSl, setChartTpSl] = useState<ExternalTpSl | null>(null);
-  const [isWidgetActive, setIsWidgetActive] = useState(false);
-  const [showAgent, setShowAgent] = useState(false);
   const [currentPrice, setCurrentPrice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
-  const [isVerified, setIsVerified] = useState(false);
-  const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
-  const [activeTimeframe, setActiveTimeframe] = useState("15m");
-  const [selectedModel, setSelectedModel] = useState("auto");
-  const [loading, setLoading] = useState(false);
-  const [showModeMenu, setShowModeMenu] = useState(false);
-  const [pendingSetup, setPendingSetup] = useState<QuickSetup | null>(null);
-  const [aiChart, setAiChart] = useState<AiChart | null>(null);
-
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const stickToBottomRef = useRef(true);
-  const prevMsgCountRef = useRef(0);
-  const signalHandledRef = useRef(false);
-  const hasClosedRef = useRef(false);
-  const aiSeqRef = useRef(0);
-
-  // simulation
+  const [balanceInput, setBalanceInput] = useState("2571.38");
+  const balance = parseFloat(balanceInput) || 0;
   const [simPrice, setSimPrice] = useState<number | null>(null);
   const [hasSim, setHasSim] = useState(false);
-  const linesRef = useRef<TradeLines | null>(null);
-  const nudgeRef = useRef(0); // pump/dump offset in price units
-  const isClosingRef = useRef(false);
+  const nudgeRef = useRef(0); // pump / dump offset in price units
+  const exitPriceRef = useRef<number | null>(null);
+  const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
+  const [activeTimeframe, setActiveTimeframe] = useState(DEFAULT_INTERVAL);
+  const [pendingSetup, setPendingSetup] = useState<any>(null);
 
+  const linesRef = useRef<TradeLines | null>(null);
+  linesRef.current = activeLines;
   const currentPriceRef = useRef<string | null>(null);
   currentPriceRef.current = currentPrice;
   const activeSymbolRef = useRef(activeSymbol);
   activeSymbolRef.current = activeSymbol;
-  const isExecutedRef = useRef(isExecuted);
-  isExecutedRef.current = isExecuted;
-  linesRef.current = activeLines;
-  isClosingRef.current = isClosing;
 
-  // TP/SL can be dragged only while the trade is being set up (not yet opened)
-  const canAdjustTpSl = !!activeLines && isWidgetActive && !isTrading && !isExecuted;
+  const canAdjustTpSl = !!activeLines && isExecuted && !isTrading && !isClosing; // only on an open position
 
-  const redirectToUpgrade = () => {
-    window.location.href = `https://mellvitta.vercel.app/pricing?email=${encodeURIComponent(email)}`;
-  };
-
-  const calcTerminalPnl = (priceOverride?: number) => {
-    if (!activeLines) return { pnl: 0, roi: 0 };
-    const { entry, side, amount = 0, leverage = 1 } = activeLines;
-    const isBuy = side.toUpperCase() === "BUY";
-    const price = priceOverride ?? parseFloat(currentPrice || "0");
-    if (!price) return { pnl: 0, roi: 0 };
-    const move = isBuy ? (price - entry) / entry : (entry - price) / entry;
-    const roi = move * leverage;
-    return { pnl: amount * roi, roi: roi * 100 };
-  };
-
-  /* ── auth + plan ── */
-  useEffect(() => {
-    (async () => {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      setEmail(session?.user?.email || "");
-    })();
-  }, []);
-
-  useEffect(() => {
-    if (!email) return;
-    (async () => {
-      try {
-        const res = await fetch(`${API_BASE}/user/${email}`);
-        const data = await res.json();
-        setIsVerified(!!data?.active);
-      } catch (error) {
-        console.error("User fetch error:", error);
-      }
-    })();
-  }, [email]);
-
-  useEffect(() => {
-    if (!isVerified && selectedModel !== "auto") setSelectedModel("auto");
-  }, [isVerified]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    setShowAgent(searchParams.get("agent") === "true");
-  }, [searchParams]);
-
-  /* ── chat "Set up trade" → Quick Trade ── */
+  /* URL signal -> QuickTradeDemo */
   const applySetup = React.useCallback((d: any) => {
-    if (d.chart) setAiChart({ ...d.chart, symbol: d.symbol ?? activeSymbolRef.current, seq: ++aiSeqRef.current });
     if (d.symbol && d.symbol !== activeSymbolRef.current) {
       setCurrentPrice(null);
       setHasSim(false);
@@ -3818,18 +1654,39 @@ function VibeTradingUIContent() {
       tp: Number(d.take_profit ?? d.tp),
       sl: Number(d.stop_loss ?? d.sl),
       leverage: Number(d.leverage) || 10,
-      amount: Number(d.amount) || undefined,
       entry: Number(d.entry_price) || 0,
       seq: Date.now(),
     });
   }, []);
 
-  // Quick Trade AI result -> indicators + drawings on the chart
-  const handleAiChart = React.useCallback((c: any) => {
-    if (!c) return;
-    setAiChart({ ...c, symbol: c.symbol ?? activeSymbolRef.current, seq: ++aiSeqRef.current });
+  /* chart lines <-> QuickTradeDemo */
+  const handleLinesChange = React.useCallback((patch: Partial<TradeLines>) => {
+    setActiveLines((prev) => (prev ? { ...prev, ...patch } : prev));
   }, []);
 
+  const handleChartTpSlChange = React.useCallback((patch: { tp?: number; sl?: number }) => {
+    setActiveLines((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ...(patch.tp !== undefined ? { tp: patch.tp } : {}),
+        ...(patch.sl !== undefined ? { sl: patch.sl } : {}),
+      };
+    });
+  }, []);
+
+  const drawQuickSignal = React.useCallback((l: QuickLines) => {
+    setActiveLines({ ...l, startTime: Math.floor(Date.now() / 1000) });
+  }, []);
+
+  const clearQuickSignal = React.useCallback(() => {
+    setActiveLines(null);
+  }, []);
+
+  // QuickTradeDemo still reports AI chart payloads; the chart no longer uses them
+  const handleAiChart = React.useCallback((_c: any) => {}, []);
+
+  /* effects */
   useEffect(() => {
     if (signalHandledRef.current) return;
     const signal = parseSignal(searchParams);
@@ -3838,94 +1695,69 @@ function VibeTradingUIContent() {
     applySetup(signal);
   }, [searchParams, applySetup]);
 
-  /* ── Quick Trade ↔ chart lines ── */
-  const drawQuickSignal = React.useCallback((l: QuickLines) => {
-    setIsWidgetActive(true);
-    setChartTpSl(null);
-    setActiveLines({ ...l, startTime: Math.floor(Date.now() / 1000) });
-  }, []);
-
-  const handleLinesChange = React.useCallback((patch: Partial<TradeLines>) => {
-    setActiveLines((prev) => (prev ? { ...prev, ...patch } : prev));
-  }, []);
-
-  const handleChartTpSlChange = React.useCallback((patch: { tp?: number; sl?: number }) => {
-    setActiveLines((prev) =>
-      prev
-        ? {
-            ...prev,
-            ...(patch.tp !== undefined ? { tp: patch.tp } : {}),
-            ...(patch.sl !== undefined ? { sl: patch.sl } : {}),
-          }
-        : prev
-    );
-    setChartTpSl((prev) => ({
-      tp: patch.tp !== undefined ? String(patch.tp) : undefined,
-      sl: patch.sl !== undefined ? String(patch.sl) : undefined,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
-  }, []);
-
-  const clearQuickSignal = React.useCallback(() => {
-    setActiveLines(null);
-    setChartTpSl(null);
-    setIsWidgetActive(false);
-    // also remove the AI's support/resistance/liquidity drawings (indicators stay as they are)
-    setAiChart({ symbol: activeSymbolRef.current, seq: ++aiSeqRef.current, drawings: [] });
-  }, []);
-
-  /* ── AUTO CLOSE when the (simulated or live) price crosses TP / SL ── */
   useEffect(() => {
     if (isExecuted) hasClosedRef.current = false;
   }, [isExecuted]);
 
+  // Binance executes TP / SL itself; this keeps the screen in step while the page is open
   useEffect(() => {
-    if (!isExecuted || !activeLines || !currentPrice) return;
+    if (!isExecuted || isTrading || !activeLines || !currentPrice) return;
     if (hasClosedRef.current) return;
 
     const price = parseFloat(currentPrice);
-    const { tp, sl, side } = activeLines;
-    const isBuy = side.toUpperCase() === "BUY";
-    const tpHit = isBuy ? price >= tp : price <= tp;
-    const slHit = isBuy ? price <= sl : price >= sl;
+    const { tp, sl } = liveLevelsRef.current;
+    const isBuy = activeLines.side.toUpperCase() === "BUY";
+
+    const tpHit = tp > 0 && (isBuy ? price >= tp : price <= tp);
+    const slHit = sl > 0 && (isBuy ? price <= sl : price >= sl);
 
     if (tpHit || slHit) {
       hasClosedRef.current = true;
-      handleCloseOrder(activeSymbol, tpHit ? tp : sl);
-      if (tpHit) toast(`TAKE PROFIT HIT ${tp}`);
-      else toast.error(`STOP LOSS HIT ${sl}`);
+      exitPriceRef.current = tpHit ? tp : sl;
+      handleCloseOrder(activeSymbol);
+      if (tpHit) toast(`Take profit reached ${tp}`);
+      else toast.error(`Stop loss reached ${sl}`);
     }
-  }, [currentPrice, isExecuted, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentPrice, isExecuted, isTrading, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  /* ── SIMULATED PRICE while a trade is open ──
-     price = natural path (never touches TP/SL) + nudge (pump/dump offset, can cross them) */
   useEffect(() => {
-    if (!isExecuted || !linesRef.current) {
-      setSimPrice(null);
-      return;
-    }
-    const { entry, tp, sl } = linesRef.current;
+    (async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      setEmail(session?.user?.email || "");
+    })();
+  }, []);
+
+  /* demo price while a trade is open: natural path never hits TP / SL, pump / dump can */
+  useEffect(() => {
+    if (!isExecuted || !linesRef.current) return;
+    const { entry, side } = linesRef.current;
+    const dir = side.toUpperCase() === "BUY" ? 1 : -1;
     const decimals = priceDecimals(entry);
+    const margin = entry * 0.0002;
     setHasSim(true);
     nudgeRef.current = 0;
 
     const path = buildSimPath();
     const settleAt = path[path.length - 1][0];
-
     let t = 0;
     let walk = 0;
-    const id = setInterval(() => {
+    const id = window.setInterval(() => {
       t++;
       const calm = t > settleAt ? 0.25 : 1;
       walk = walk * 0.92 + (Math.random() - 0.5) * SIM_NOISE * calm;
       const wave = Math.sin(t / 14) * SIM_WAVE * Math.min(1, t / 30) * calm;
       const prog = Math.max(-SIM_LIMIT, Math.min(SIM_LIMIT, pathAt(path, t) + wave + walk));
 
-      const base = prog >= 0 ? entry + (tp - entry) * prog : entry + (entry - sl) * prog;
+      // move in "profit units", then keep the natural path inside the levels the user set
+      let gain = prog * entry * (prog >= 0 ? DEF_TP : DEF_SL);
+      const { tp, sl } = liveLevelsRef.current;
+      if (tp > 0) gain = Math.min(gain, (tp - entry) * dir - margin);
+      if (sl > 0) gain = Math.max(gain, (sl - entry) * dir + margin);
 
       nudgeRef.current *= NUDGE_DECAY;
-      const p = base + nudgeRef.current; // no clamp: pump/dump may cross TP / SL
-
+      const p = entry + gain * dir + nudgeRef.current;
       setSimPrice(p);
       setCurrentPrice(p.toFixed(decimals));
     }, SIM_TICK_MS);
@@ -3936,7 +1768,7 @@ function VibeTradingUIContent() {
     };
   }, [isExecuted]);
 
-  /* ── IDLE: after a trade closes the price keeps moving like a calm real market ── */
+  /* after a trade closes the price keeps moving like a calm market */
   useEffect(() => {
     if (isExecuted) return;
     if (!hasSim) {
@@ -3948,343 +1780,198 @@ function VibeTradingUIContent() {
     const anchor = p;
     const decimals = priceDecimals(p);
     let drift = 0;
-    const id = setInterval(() => {
+    const id = window.setInterval(() => {
       drift = drift * 0.9 + (Math.random() - 0.5) * IDLE_DRIFT;
-      const noise = (Math.random() - 0.5) * IDLE_NOISE;
-      const pull = ((anchor - p) / anchor) * IDLE_PULL;
-      p = p * (1 + drift + noise + pull);
+      p *= 1 + drift + (Math.random() - 0.5) * IDLE_NOISE + ((anchor - p) / anchor) * IDLE_PULL;
       setSimPrice(p);
       setCurrentPrice(p.toFixed(decimals));
     }, SIM_TICK_MS);
     return () => clearInterval(id);
   }, [isExecuted, hasSim]);
 
-  /* ── PUMP / DUMP (logo = pump, Agent = dump) ── */
+  /* PUMP = Richacle logo, DUMP = Binance button */
   const nudgePrice = (dir: 1 | -1) => {
     const lines = linesRef.current;
-    if (!lines || !isExecuted || isClosingRef.current || hasClosedRef.current) return;
-    const { entry, tp, sl } = lines;
-
-    const size = Math.abs(tp - sl) * rand(NUDGE_MIN, NUDGE_MAX) * dir;
-    const current = parseFloat(currentPriceRef.current || "") || entry;
-    const p = current + size;
+    if (!lines || !isExecuted || closingRef.current || hasClosedRef.current) return;
+    const { entry } = lines;
+    const { tp, sl } = liveLevelsRef.current;
+    const range = (tp > 0 ? Math.abs(tp - entry) : entry * DEF_TP) + (sl > 0 ? Math.abs(entry - sl) : entry * DEF_SL);
+    const size = range * rand(NUDGE_MIN, NUDGE_MAX) * dir;
+    const p = (parseFloat(currentPriceRef.current || "") || entry) + size;
 
     nudgeRef.current += size; // next ticks keep the move
     setSimPrice(p);
     setCurrentPrice(p.toFixed(priceDecimals(entry)));
   };
 
-  /* ── PAPER TRADE: OPEN (QuickTradeDemo expects true / false) ── */
-  const handleAccept = async (tradeParams: TradeParams) => {
-    const amt = parseFloat(tradeParams.amount) || 0;
-    const lev = parseFloat(tradeParams.leverage) || 1;
-    const tpNum = parseFloat(tradeParams.tp);
-    const slNum = parseFloat(tradeParams.sl);
-    const entry = tradeParams.entry;
-    const isBuy = tradeParams.side.toUpperCase() === "BUY";
-
-    if (!entry || entry <= 0) {
-      toast.error("Waiting for the live price");
-      return false;
-    }
-    if (amt <= 0) {
-      toast.error("Enter an amount");
-      return false;
-    }
-    if (amt > balance) {
-      toast.error("Not enough balance");
-      return false;
-    }
-    if (!isFinite(tpNum) || !isFinite(slNum) || tpNum <= 0 || slNum <= 0) {
-      toast.error("Set a take profit and a stop loss");
-      return false;
-    }
-    if (isBuy && !(slNum < entry && entry < tpNum)) {
-      toast.error("For BUY: stop loss < price < take profit");
-      return false;
-    }
-    if (!isBuy && !(tpNum < entry && entry < slNum)) {
-      toast.error("For SELL: take profit < price < stop loss");
-      return false;
-    }
-
-    setIsTrading(true);
-    await sleep(1000);
-
-    setActiveLines({ entry, tp: tpNum, sl: slNum, side: tradeParams.side, amount: amt, leverage: lev });
-    setIsExecuted(true);
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "ai",
-        content: (
-          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="p-2 flex flex-col gap-2">
-            <div className="flex items-center">Order placed {tradeParams.symbol}</div>
-          </motion.div>
-        ),
-      },
-    ]);
-    setIsTrading(false);
-    return true;
+  /* actions */
+  const redirectToUpgrade = () => {
+    window.location.href = `https://mellvitta.vercel.app/pricing?email=${encodeURIComponent(email)}`;
   };
 
-  /* ── PAPER TRADE: CLOSE (TP / SL hit, or manual close) ── */
-  const handleCloseOrder = async (symbol: string, exitPriceOverride?: number) => {
-    if (isClosing) return;
-    setIsClosing(true);
-    await sleep(800);
-
-    const exitPrice = exitPriceOverride ?? parseFloat(currentPrice || "0");
-    const { pnl } = calcTerminalPnl(exitPrice);
-
-    setBalanceInput((prev) => Math.max(0, (parseFloat(prev) || 0) + pnl).toFixed(2));
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "ai",
-        content: (
-          <div className="text-left p-4">
-            Position for {symbol} closed. PnL: {pnl >= 0 ? "+" : ""}
-            {pnl.toFixed(2)} USD
-          </div>
-        ),
-      },
-    ]);
-
-    nudgeRef.current = 0;
-    setIsWidgetActive(false);
-    setActiveLines(null);
-    setChartTpSl(null);
-    setIsExecuted(false);
-    hasClosedRef.current = false;
-    setIsClosing(false);
-  };
-
-  /* ── chat (real API) ── */
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (el) {
-      el.style.height = "auto";
-      el.style.height = `${el.scrollHeight}px`;
+  // paper version of the trading APIs: nothing is sent to Binance
+  const post = async (path: string, fields: Record<string, string>): Promise<any> => {
+    if (path === "entry/open") {
+      const amt = parseFloat(fields.amount) || 0;
+      const entry = parseFloat(currentPriceRef.current || "");
+      if (!entry) throw new Error("Waiting for the live price");
+      if (amt <= 0 || amt > balance) throw new Error("Not enough balance");
+      await sleep(800);
+      return { entryPrice: entry };
     }
-  }, [prompt]);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-
-    const isNewMessage = messages.length !== prevMsgCountRef.current;
-    prevMsgCountRef.current = messages.length;
-
-    const last = messages[messages.length - 1];
-    const isStreaming = !!last?.stream?.streaming;
-
-    if (isNewMessage && last?.role === "user") stickToBottomRef.current = true;
-    if (!stickToBottomRef.current) return;
-
-    if (isStreaming && !isNewMessage) el.scrollTop = el.scrollHeight;
-    else el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-  }, [messages]);
-
-  const handleScroll = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
-  };
-
-  const showTradeSetup = (data: any) => {
-    setMessages((prev) => [
-      ...prev,
-      { role: "ai" as const, content: <TradeSetupCard data={data} onApply={applySetup} closeHref={pathname} /> },
-    ]);
-  };
-
-  const handleSend = async (override?: string) => {
-    const currentPrompt = (override ?? prompt).trim();
-    if (!currentPrompt || !email) return;
-    setLoading(true);
-
-    const msgId = `ai-${Date.now()}`;
-
-    setMessages((prev) => [
-      ...prev,
-      { role: "user", content: currentPrompt },
-      {
-        id: msgId,
-        role: "ai",
-        content: "",
-        stream: { text: "", steps: [], searches: [], sources: [], streaming: true },
-      },
-    ]);
-    setPrompt("");
-
-    const patch = (fn: (s: StreamState) => StreamState) =>
-      setMessages((prev) => prev.map((m) => (m.id === msgId && m.stream ? { ...m, stream: fn(m.stream) } : m)));
-
-    let pending = "";
-    let raf = 0;
-    const flushTokens = () => {
-      raf = 0;
-      if (!pending) return;
-      const chunk = pending;
-      pending = "";
-      patch((s) => ({ ...s, text: s.text + chunk }));
-    };
-
-    let tradeData: any = null;
-    let lastChart: AiChart | null = null;
-
-    const onEvent = (ev: ChatEvent | { type: "chart"; chart: AiChart }) => {
-      switch (ev.type) {
-        case "token":
-          pending += ev.text;
-          if (!raf) raf = requestAnimationFrame(flushTokens);
-          break;
-        case "status":
-          patch((s) => {
-            const last = s.steps[s.steps.length - 1];
-            if (last && last.stage === ev.stage) return s;
-            const done = s.steps.map((x) => ({ ...x, done: true }));
-            return { ...s, steps: [...done, { stage: ev.stage, label: ev.label, done: false }] };
-          });
-          break;
-        case "search":
-          patch((s) => (s.searches.includes(ev.query) ? s : { ...s, searches: [...s.searches, ev.query] }));
-          break;
-        case "source":
-          patch((s) =>
-            s.sources.some((x) => x.url === ev.url)
-              ? s
-              : { ...s, sources: [...s.sources, { url: ev.url, title: ev.title, domain: ev.domain }] }
-          );
-          break;
-        case "chart":
-          if (ev.chart) {
-            lastChart = ev.chart;
-            const targetSymbol = ev.chart.symbol;
-            const diffSymbol = !!targetSymbol && targetSymbol !== activeSymbolRef.current;
-            // never switch coins while a trade is open
-            if (!diffSymbol || !isExecutedRef.current) {
-              if (diffSymbol && targetSymbol) {
-                setCurrentPrice(null);
-                setHasSim(false);
-                setActiveSymbol(targetSymbol);
-              }
-              setAiChart({ ...ev.chart, seq: ++aiSeqRef.current });
-            }
-          }
-          break;
-        case "trade":
-          tradeData = ev.trade_data;
-          break;
-        case "error":
-          toast.error(ev.message);
-          break;
+    if (path === "entry/close") {
+      const lines = linesRef.current;
+      const exit = exitPriceRef.current ?? parseFloat(currentPriceRef.current || "");
+      exitPriceRef.current = null;
+      await sleep(600);
+      if (lines && exit) {
+        const dir = lines.side.toUpperCase() === "BUY" ? 1 : -1;
+        const pnl = ((exit - lines.entry) / lines.entry) * dir * (lines.amount ?? 0) * (lines.leverage ?? 1);
+        setBalanceInput((prev) => Math.max(0, (parseFloat(prev) || 0) + pnl).toFixed(2));
+        toast(`PnL ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} USD`);
       }
+      nudgeRef.current = 0;
+      return {};
+    }
+    await sleep(250);
+    return { price: Number(fields.price) };
+  };
+
+  // create, modify or cancel (price 0) one TP / SL order
+  const syncLevel = (kind: Kind, price: number, symbol: string) => {
+    queueRef.current = queueRef.current.then(async () => {
+      const old = liveLevelsRef.current[kind];
+      const name = kind === "tp" ? "Take profit" : "Stop loss";
+      if (!price && !old) return;
+      try {
+        if (!price) {
+          await post(`${kind}/cancel`, { symbol }).catch((e) => {
+            if (!String(e.message).startsWith("No open order")) throw e;
+          });
+          liveLevelsRef.current[kind] = 0;
+          toast(`${name} removed`);
+        } else {
+          const res = await post(`${kind}/${old ? "modify" : "create"}`, { symbol, price: String(price) });
+          liveLevelsRef.current[kind] = Number(res.price) || price;
+          toast(`${name} set at ${liveLevelsRef.current[kind]}`);
+        }
+      } catch (error) {
+        toast.error(`${name}: ${error instanceof Error ? error.message : "Request failed"}`);
+        handleChartTpSlChange({ [kind]: old }); // put the line back
+      }
+    });
+    return queueRef.current;
+  };
+
+  const handleTpSlCommit = (kind: Kind, price: number) => {
+    if (isExecuted) syncLevel(kind, price, activeSymbol); // before the order, lines are local only
+  };
+
+  const handleAccept = async (tradeParams: TradeParams) => {
+    setIsTrading(true);
+
+    try {
+      const { symbol, side, leverage, amount } = tradeParams;
+      const result = await post("entry/open", { symbol, side, leverage, amount });
+
+      const realEntry = Number(result.entryPrice);
+      liveLevelsRef.current = { tp: 0, sl: 0 };
+      setIsExecuted(true);
+      // only the entry is placed: suggested TP / SL lines are removed, the user drags their own
+      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp: 0, sl: 0 } : prev));
+      toast(`Order placed ${symbol}`);
+
+      return realEntry;
+    } catch (error) {
+      console.error("Trade Error:", error);
+      toast.error(error instanceof Error ? error.message : "An unexpected error occurred");
+      return false;
+    } finally {
+      setIsTrading(false);
+    }
+  };
+
+  const handleCloseOrder = async (symbol: string) => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setIsClosing(true);
+
+    const reset = () => {
+      liveLevelsRef.current = { tp: 0, sl: 0 };
+      clearQuickSignal();
+      setIsExecuted(false);
+      hasClosedRef.current = false;
     };
 
     try {
-      const formData = new FormData();
-      formData.append("email", email);
-      formData.append("prompt", currentPrompt);
-      formData.append("price", currentPrice || "");
-      formData.append("timeframe", activeTimeframe);
-      formData.append("model", selectedModel);
-      formData.append("symbol", activeSymbol);
-
-      await streamChat(`${API_BASE}/api/chat`, formData, onEvent);
-
-      if (raf) cancelAnimationFrame(raf);
-      flushTokens();
-      patch((s) => ({ ...s, streaming: false, steps: s.steps.map((x) => ({ ...x, done: true })) }));
-
-      if (tradeData) showTradeSetup(lastChart ? { ...tradeData, chart: lastChart } : tradeData);
+      const result = await post("entry/close", { symbol });
+      if (result.warning) toast.error(result.warning);
+      toast(`Position for ${symbol} has been closed.`);
+      reset();
     } catch (error) {
-      if (raf) cancelAnimationFrame(raf);
-      setMessages((prev) => prev.filter((m) => m.id !== msgId));
-
-      if (error instanceof ChatHttpError && error.status === 403) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "ai",
-            content: (
-              <div>
-                You run out of credits. Please{" "}
-                <span onClick={redirectToUpgrade} className="underline cursor-pointer text-zinc-100">
-                  upgrade your plan
-                </span>{" "}
-                to continue trading.
-              </div>
-            ),
-          },
-        ]);
-        toast("You've run out of credits. Please upgrade your plan to continue trading.");
-        redirectToUpgrade();
+      const message = error instanceof Error ? error.message : "Failed to close position";
+      if (message.startsWith("No open position")) {
+        toast(`Position for ${symbol} is already closed.`);
+        reset();
       } else {
-        console.error("Error:", error);
-        toast.error("Could not connect to the research server.");
+        // hasClosedRef stays set, so a crossed level does not retry on every price tick
+        toast.error(message);
       }
     } finally {
-      setLoading(false);
+      closingRef.current = false;
+      setIsClosing(false);
     }
   };
-
-  const handleClearMemory = async () => {
-    if (!email) return;
-    try {
-      const formData = new FormData();
-      formData.append("email", email);
-      await fetch(`${API_BASE}/api/clear-memory`, { method: "POST", body: formData });
-      setMessages([]);
-    } catch {
-      toast.error("Failed to start a new chat.");
-    }
-  };
-
-  const highlightTrade = (text: string, baseClass: string) =>
-    text.split(/(Trade)/gi).map((part, i) =>
-      /^Trade$/i.test(part) ? (
-        <span key={i} className="font-bold">
-          {part}
-        </span>
-      ) : (
-        <span key={i} className={baseClass}>
-          {part}
-        </span>
-      )
-    );
-
-  const sendDisabled = !prompt.trim() || loading || isTrading || isClosing;
 
   return (
-    <div className="flex flex-col overflow-hidden h-[100dvh]">
+    <>
+      <div className="flex flex-col h-[100dvh] overflow-hidden">
       <FakeNavbar
         balanceInput={balanceInput}
         onBalanceChange={setBalanceInput}
-        isVerified={isVerified}
         isExecuted={isExecuted}
         onPump={() => nudgePrice(1)}
         onDump={() => nudgePrice(-1)}
         onUpgrade={redirectToUpgrade}
       />
+      <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans">
+        {/* chart (left) + QuickTradeDemo (right on laptop, below the chart on mobile) */}
+        <div className="flex-1 flex flex-col md:flex-row min-w-0 min-h-0 relative">
+          <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+            <AdvancedChart
+              symbol={activeSymbol}
+              tradeLines={activeLines}
+              onPriceUpdate={setCurrentPrice}
+              onIntervalChange={(tf) => {
+                setActiveTimeframe(tf);
+                setHasSim(false);
+              }}
+              simPrice={simPrice}
+              onClose={() => handleCloseOrder(activeSymbol)}
+              onRemoveTrade={clearQuickSignal}
+              isExecuted={isExecuted}
+              canClose={isExecuted && !isClosing}
+              canAdjustTpSl={canAdjustTpSl}
+              onTpSlChange={handleChartTpSlChange}
+              onTpSlCommit={handleTpSlCommit}
+              onSymbolChange={(s) => {
+                setCurrentPrice(null);
+                setHasSim(false);
+                setActiveSymbol(s);
+              }}
+              symbolLocked={isExecuted}
+            />
+          </div>
 
-      <div className="flex flex-1 min-h-0 bg-[#0a0a0a] text-[#d1d1d1] overflow-hidden font-sans select-none">
-        {/* LEFT: chart + Quick Trade */}
-        <div className={cn("flex-1 flex min-w-0 min-h-0 relative", laptop ? "flex-row" : "flex-col-reverse")}>
           <QuickTradeDemo
+            demoBalance={balance}
             email={email}
             symbol={activeSymbol}
             timeframe={activeTimeframe}
             price={currentPrice}
-            balance={balance}
             isExecuted={isExecuted}
             isTrading={isTrading}
             isClosing={isClosing}
-            laptop={laptop}
-            externalTpSl={chartTpSl}
-            setup={pendingSetup}
             onSignal={drawQuickSignal}
             onLinesChange={handleLinesChange}
             onClear={clearQuickSignal}
@@ -4294,201 +1981,10 @@ function VibeTradingUIContent() {
               toast("You've run out of credits. Please upgrade your plan.");
               redirectToUpgrade();
             }}
-            // new optional props: add them to QuickTradeDemo (see the note) so AI signals can draw levels
-            {...{ onChart: handleAiChart, chartActive: !!activeLines }}
+            setup={pendingSetup}
+            onChart={handleAiChart}
+            chartActive={!!activeLines}
           />
-
-          <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-            <AdvancedChart
-              symbol={activeSymbol}
-              tradeLines={activeLines}
-              aiChart={aiChart}
-              onPriceUpdate={setCurrentPrice}
-              simPrice={simPrice}
-              onIntervalChange={(tf) => {
-                setActiveTimeframe(tf);
-                setHasSim(false);
-              }}
-              onClose={() => handleCloseOrder(activeSymbol)}
-              onRemoveTrade={clearQuickSignal}
-              isExecuted={isExecuted}
-              canClose={isExecuted && !isClosing}
-              canAdjustTpSl={canAdjustTpSl}
-              onTpSlChange={handleChartTpSlChange}
-              onSymbolChange={(s) => {
-                setCurrentPrice(null);
-                setHasSim(false);
-                setActiveSymbol(s);
-              }}
-              symbolLocked={isExecuted}
-            />
-          </div>
-        </div>
-
-        {/* RIGHT: chat */}
-        <div
-          className={cn(
-            "flex flex-col bg-black isolate transition-all",
-            laptop
-              ? "relative w-[340px] shrink-0 min-h-0"
-              : !showAgent
-              ? "hidden"
-              : "fixed inset-0 z-40"
-          )}
-        >
-          <div className="bg-black flex justify-end items-center p-2 px-4 gap-2 z-50">
-            <h1 onClick={handleClearMemory} className="cursor-pointer p-2 text-right">
-              <Plus size={20} />
-            </h1>
-            <Link className={laptop ? "hidden" : "flex"} href={pathname}>
-              Close
-            </Link>
-          </div>
-
-          <div ref={scrollRef} onScroll={handleScroll} className="relative flex-1 min-h-0 overflow-y-auto p-4 space-y-6 custom-scrollbar">
-            {messages.length === 0 && (
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className="h-10" src="/logo.png" alt="logo" />
-              </div>
-            )}
-
-            <AnimatePresence>
-              {messages.map((msg, i) => (
-                <motion.div
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  key={i}
-                  className={cn("flex flex-col gap-2", msg.role === "user" ? "items-end" : "items-start")}
-                >
-                  {msg.stream ? (
-                    <div className="w-full">
-                      <AssistantMessage
-                        text={msg.stream.text}
-                        steps={msg.stream.steps}
-                        searches={msg.stream.searches}
-                        sources={msg.stream.sources}
-                        streaming={msg.stream.streaming}
-                      />
-                    </div>
-                  ) : typeof msg.content === "string" ? (
-                    <div
-                      className={cn(
-                        "max-w-[90%] p-3 text-[16px] leading-7 rounded-lg",
-                        msg.role === "user" ? "bg-zinc-950 text-white" : "bg-transparent text-[#d1d1d1] pl-4"
-                      )}
-                    >
-                      {highlightTrade(msg.content, "")}
-                    </div>
-                  ) : (
-                    <div className="w-full">{msg.content}</div>
-                  )}
-                </motion.div>
-              ))}
-
-              {isTrading && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-1 pt-1">
-                  <span className="text-white/40 pulse">Trading</span>
-                </motion.div>
-              )}
-              {isClosing && (
-                <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="flex items-center gap-3 pl-1 pt-1">
-                  <span className="text-white/40 pulse">Closing</span>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          <div className="p-4">
-            <div className="relative bg-zinc-950 backdrop-blur-xl rounded-2xl p-3 flex flex-col transition-all">
-              <div className="relative w-full">
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 w-full text-[16px] px-0 py-0 whitespace-pre-wrap break-words pointer-events-none"
-                  style={{ fontFamily: "inherit", lineHeight: "inherit" }}
-                >
-                  {highlightTrade(prompt, "text-white")}
-                  {prompt.length === 0 && <span className="text-white/50">Ask Richacle</span>}
-                </div>
-
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  maxLength={500}
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSend();
-                    }
-                  }}
-                  placeholder=""
-                  className="select-text relative block w-full bg-transparent border-none outline-none focus:ring-0 text-[16px] leading-6 min-h-[24px] px-0 py-0 resize-none text-transparent caret-white max-h-32 overflow-y-auto"
-                />
-              </div>
-
-              <div className="flex justify-between items-center mt-auto">
-                <div className="flex items-center gap-2">
-                  <div className="relative">
-                    <Plus
-                      size={40}
-                      onClick={() => setShowModeMenu((v) => !v)}
-                      className="hover:bg-zinc-950 p-2 rounded-full cursor-pointer"
-                    />
-                    {showModeMenu && (
-                      <div className="absolute bottom-12 left-0 bg-[#141414] rounded-lg p-1 overflow-hidden z-50 min-w-[150px] shadow-xl">
-                        <button
-                          onClick={() => {
-                            setPrompt("Trade ");
-                            setShowModeMenu(false);
-                            textareaRef.current?.focus();
-                          }}
-                          className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
-                        >
-                          Trade
-                        </button>
-                        <button
-                          onClick={() => {
-                            setShowModeMenu(false);
-                            handleSend(`Analyze ${activeSymbol} chart in detail`);
-                          }}
-                          className="block w-full text-left px-3 rounded-lg py-2 text-xs hover:bg-zinc-800 transition-colors cursor-pointer"
-                        >
-                          Analyze chart
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <ModelPicker
-                    value={selectedModel}
-                    onSelect={setSelectedModel}
-                    isVerified={isVerified}
-                    onLocked={() => {
-                      toast("Upgrade your plan to unlock Top models.");
-                      redirectToUpgrade();
-                    }}
-                  />
-                </div>
-
-                <button
-                  onClick={() => handleSend()}
-                  disabled={sendDisabled}
-                  className={cn(
-                    "p-1.5 bg-white cursor-pointer text-black rounded-full transition-all active:scale-90 shadow-xl",
-                    sendDisabled ? "opacity-50 hover:opacity-50" : "hover:opacity-80"
-                  )}
-                >
-                  {loading || isTrading || isClosing ? (
-                    <LoaderCircle className="animate-spin" size={16} strokeWidth={2.5} />
-                  ) : (
-                    <ArrowUp size={16} strokeWidth={2.5} />
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
         </div>
 
         <style
@@ -4502,17 +1998,12 @@ function VibeTradingUIContent() {
           }}
         />
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 
-/* ───────────────────────── LAPTOP STAGE (phone landscape → real 16:9 laptop) ─────────────────────────
-   On a landscape phone the same page is loaded inside a 1280×720 iframe and scaled to fit the screen
-   (black bars if the phone is wider than 16:9). Inside the iframe the viewport really is 1280×720, so
-   every Tailwind breakpoint (md / lg / xl), vh / dvh unit and window.innerWidth check behaves exactly
-   like on a laptop. Desktop and portrait mobile are untouched.
-   Want a bigger "screen"? Use 1440 × 810 (also 16:9). */
-
+/* landscape phone: show the 1280x720 laptop layout, scaled to fit */
 const STAGE_W = 1280;
 const STAGE_H = 720;
 
@@ -4525,8 +2016,7 @@ function LaptopStage({ children }: { children: React.ReactNode }) {
     const calc = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
-      const insideStage = window.self !== window.top; // never nest the stage
-      const landscapePhone = !insideStage && w > h && h < 600;
+      const landscapePhone = window.self === window.top && w > h && h < 600;
       setState(
         landscapePhone
           ? { mode: "stage", scale: Math.min(w / STAGE_W, h / STAGE_H), src: window.location.href }
