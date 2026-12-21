@@ -22,6 +22,8 @@ interface TradeLines {
   amount?: number;
   leverage?: number;
   startTime?: number;
+  confidence?: number;
+  reason?: string;
 }
 
 interface ExternalTpSl {
@@ -261,6 +263,8 @@ interface TradeBox {
   tpPnl: number;
   slPnl: number;
   pnl: number | null;
+  confidence?: number;
+  reason?: string;
 }
 
 const FONT = '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -414,7 +418,7 @@ function useTradeBox({
       return null;
     };
 
-    // only TP / SL move (price only); the entry is the market price
+    // only TP / SL move (price only); the entry is fixed
     const moveHandle = (handle: 1 | 2, raw: number) => {
       const b = boxRef.current;
       if (!b) return;
@@ -460,6 +464,48 @@ function useTradeBox({
       ctx.fillText(text, bx + pad, y + 0.5);
     };
 
+    // AI label: bold confidence, then the reason in the same white, wrapped to fit
+    const aiCard = (head: string, reason: string, cx: number, cy: number, plotW: number, plotH: number) => {
+      const bold = FONT.replace("600", "800");
+      const normal = FONT.replace("600", "500");
+      const pad = 8;
+      const gap = 6;
+      const lh = 15;
+      const maxW = Math.max(80, Math.min(340, plotW - 16) - pad * 2);
+
+      ctx.font = bold;
+      const headW = ctx.measureText(head).width;
+
+      ctx.font = normal;
+      const lines = [""];
+      for (const word of reason.split(/\s+/)) {
+        const i = lines.length - 1;
+        const next = lines[i] ? `${lines[i]} ${word}` : word;
+        const room = i === 0 ? maxW - headW - gap : maxW;
+        if (ctx.measureText(next).width <= room) lines[i] = next;
+        else lines.push(word);
+      }
+
+      const widths = lines.map((l, i) => ctx.measureText(l).width + (i === 0 ? headW + gap : 0));
+      const bw = pad * 2 + Math.max(...widths);
+      const bh = lines.length * lh + pad;
+      const bx = Math.max(8, Math.min(cx - bw / 2, plotW - bw - 8));
+      const by = Math.max(8, Math.min(cy - bh / 2, plotH - bh - 8));
+
+      ctx.fillStyle = "#1c1c1c";
+      rr(bx, by, bw, bh, 6);
+      ctx.fill();
+
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      const y0 = by + pad / 2 + lh / 2;
+      ctx.font = bold;
+      ctx.fillText(head, bx + pad, y0);
+      ctx.font = normal;
+      lines.forEach((l, i) => ctx.fillText(l, bx + pad + (i === 0 ? headW + gap : 0), y0 + i * lh));
+    };
+
     const line = (a: XY, b: XY) => {
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
@@ -476,8 +522,6 @@ function useTradeBox({
       const g = geometry();
       if (!g) return;
       const { b, xl, wd, ye, yt, ys } = g;
-      const isLong = b.side.toUpperCase() === "BUY";
-
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, plotW, plotH);
@@ -499,25 +543,19 @@ function useTradeBox({
       line({ x: xl, y: ye }, { x: xl + wd, y: ye });
 
       const isEditing = !!drag && drag.moved;
-      if (selectedRef.current && !isEditing) {
-        const mx = xl + wd / 2;
-        const reward = Math.abs(b.tp - b.entry);
-        const risk = Math.abs(b.entry - b.sl);
-        const ratio = risk > 0 ? reward / risk : 0;
-        const pct = (p: number) => `${p >= b.entry ? "+" : ""}${(((p - b.entry) / b.entry) * 100).toFixed(2)}%`;
-        const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
-        const sideName = isLong ? "Long" : "Short";
+      const selected = selectedRef.current && !isEditing;
+      const mx = xl + wd / 2;
+      const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
 
+      if (selected) {
+        const pct = (p: number) => `${p >= b.entry ? "+" : ""}${(((p - b.entry) / b.entry) * 100).toFixed(2)}%`;
         pill(`Target ${fmtP(b.tp)} (${pct(b.tp)})  ${usd(b.tpPnl)}`, mx, yt + (yt < ye ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
         pill(`Stop ${fmtP(b.sl)} (${pct(b.sl)})  ${usd(b.slPnl)}`, mx, ys + (ys < ye ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
-        pill(
-          `${sideName}  ${b.qty}  R:R ${ratio.toFixed(2)}${b.executed && b.pnl != null ? `  ${usd(b.pnl)}` : ""}`,
-          mx,
-          ye,
-          "#1c1c1c",
-          "#fff",
-          "center"
-        );
+      }
+
+      // middle line: confidence + reason, only when the box is clicked
+      if (selected && b.confidence !== undefined) {
+        aiCard(`${b.confidence}%`, b.reason ?? "", mx, ye, plotW, plotH);
       }
       ctx.restore();
 
@@ -782,8 +820,6 @@ const aggregateKlines = (raw: RawKline[], secs: number): Candle[] => {
   return out;
 };
 
-
-
 const AdvancedChart = memo(function AdvancedChart({
   tradeLines,
   onPriceUpdate,
@@ -931,7 +967,7 @@ const AdvancedChart = memo(function AdvancedChart({
 
     const pushPrice = (p: number) => {
       currentChartTimeRef.current = candlesRef.current[candlesRef.current.length - 1]?.time ?? currentChartTimeRef.current;
-      onPriceUpdate(p.toFixed(2));
+      onPriceUpdate(String(p)); // full precision, so low-priced coins are not rounded
       setLivePrice(p);
     };
 
@@ -1112,6 +1148,8 @@ const AdvancedChart = memo(function AdvancedChart({
       tpPnl: pnlAt(tp),
       slPnl: pnlAt(sl),
       pnl: livePrice !== null ? pnlAt(livePrice) : null,
+      confidence: tradeLines.confidence,
+      reason: tradeLines.reason,
     });
   }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, setTrade]);
 
@@ -1344,9 +1382,10 @@ function VibeTradingUIContent() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail || "Trade execution failed");
 
+      // once filled, the box moves to the real fill price
       const realEntry = Number(result.entryPrice);
       setIsExecuted(true);
-      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry } : prev));
+      setActiveLines((prev) => (prev && realEntry > 0 ? { ...prev, entry: realEntry } : prev));
       toast(`Order placed ${tradeParams.symbol}`);
 
       return realEntry;

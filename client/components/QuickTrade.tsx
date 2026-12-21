@@ -14,6 +14,8 @@ export interface QuickLines {
   side: string;
   amount?: number;
   leverage?: number;
+  confidence?: number; // only set for AI signals
+  reason?: string; // only set for AI signals
 }
 
 interface QuickTradeProps {
@@ -114,9 +116,12 @@ export default function QuickTrade({
   const [aiLoading, setAiLoading] = useState(false);
   const [drawn, setDrawn] = useState(false);
   const [entry, setEntry] = useState(0);
+  const [aiEntry, setAiEntry] = useState(0); // > 0 while an AI signal is shown (fixed entry)
 
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
+  const symbolRef = useRef(symbol);
+  symbolRef.current = symbol;
 
   const live = parseFloat(price || "") || 0;
   const locked = isExecuted || isTrading || isClosing;
@@ -137,7 +142,7 @@ export default function QuickTrade({
 
   const exceedsBalance = balance !== null && amt > balance + 1e-9;
   const lowNotional = notional < MIN_NOTIONAL;
-  const activeEntry = !locked && live > 0 ? live : entry || live;
+  const activeEntry = aiEntry || (!locked && live > 0 ? live : entry || live);
   const levPct = ((lev - 1) / (MAX_LEV - 1)) * 100;
 
   const buildAutoSetup = (avail: number | null): { nextAmt: string; nextLev: number } => {
@@ -253,18 +258,19 @@ export default function QuickTrade({
 
   /* ---------------- default 1:3 TP/SL & live entry ---------------- */
   useEffect(() => {
-    if (locked || !live) return;
+    if (locked || !live || aiEntry) return; // AI entry stays fixed
     setEntry(live);
     if (drawn) onLinesChange({ entry: live });
     if (mode !== "auto") return;
     const risk = live * (SL_PCT[timeframe] ?? 0.005);
     setSl(fmt(isBuy ? live - risk : live + risk));
     setTp(fmt(isBuy ? live + RR * risk : live - RR * risk));
-  }, [live, side, timeframe, mode, locked]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live, side, timeframe, mode, locked, aiEntry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const resetSignal = () => {
     setDrawn(false);
     setMode("auto");
+    setAiEntry(0);
   };
 
   const prevSymbol = useRef(symbol);
@@ -280,6 +286,7 @@ export default function QuickTrade({
     if (!setup || locked) return;
     const next: Side = String(setup.side).toUpperCase() === "SELL" ? "SELL" : "BUY";
     const entryPx = live > 0 ? live : setup.entry || 0;
+    setAiEntry(0);
     setSide(next);
     setTp(fmt(setup.tp));
     setSl(fmt(setup.sl));
@@ -317,6 +324,7 @@ export default function QuickTrade({
   const getSignal = async () => {
     if (!email || aiLoading || locked) return;
     setAiLoading(true);
+    const askedSymbol = symbol;
     try {
       const fd = new FormData();
       fd.append("email", email);
@@ -328,23 +336,34 @@ export default function QuickTrade({
       const json = await res.json().catch(() => ({}));
       if (res.status === 403) return onOutOfCredits();
       if (!res.ok) throw new Error(json.detail || "Couldn't get a signal. Try again.");
+      if (symbolRef.current !== askedSymbol) return; // coin changed while waiting
 
       const d = json.trade_data;
-      const next: Side = d.side === "SELL" ? "SELL" : "BUY";
-      const liveEntry = live > 0 ? live : Number(d.entry_price) || 0;
-      const rawEntry = Number(d.entry_price) || liveEntry;
-      const tpOffset = rawEntry > 0 ? Number(d.tp) - rawEntry : 0;
-      const slOffset = rawEntry > 0 ? Number(d.sl) - rawEntry : 0;
-      const nextTp = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + tpOffset)) : Number(d.tp);
-      const nextSl = liveEntry > 0 && rawEntry > 0 ? Number(fmt(liveEntry + slOffset)) : Number(d.sl);
+      const next: Side = String(d?.side).toUpperCase() === "SELL" ? "SELL" : "BUY";
+      const signalEntry = Number(d?.entry_price) || live;
+      const nextTp = Number(d?.tp);
+      const nextSl = Number(d?.sl);
+      if (!(signalEntry > 0) || !(nextTp > 0) || !(nextSl > 0)) {
+        throw new Error("The signal was incomplete. Try again.");
+      }
 
       setSide(next);
       setTp(fmt(nextTp));
       setSl(fmt(nextSl));
       setMode("custom");
-      setEntry(liveEntry);
+      setEntry(signalEntry);
+      setAiEntry(signalEntry);
       setDrawn(true);
-      onSignal({ entry: liveEntry, tp: nextTp, sl: nextSl, side: next, amount: amt, leverage: lev });
+      onSignal({
+        entry: signalEntry,
+        tp: nextTp,
+        sl: nextSl,
+        side: next,
+        amount: amt,
+        leverage: lev,
+        confidence: Number(d.confidence) || 0,
+        reason: String(d.reason ?? ""),
+      });
       onChart?.(d.chart);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't get a signal. Try again.");
@@ -358,14 +377,20 @@ export default function QuickTrade({
     setSide(next);
     if (mode === "auto") return;
 
-    const ref = activeEntry;
+    // flipping the side discards the AI signal, so the entry follows the market again
+    const ref = live > 0 ? live : activeEntry;
+    setAiEntry(0);
     const t = num(tp);
     const s = num(sl);
-    const nt = t > 0 && ref > 0 ? Number(fmt(2 * ref - t)) : t;
-    const ns = s > 0 && ref > 0 ? Number(fmt(2 * ref - s)) : s;
+    // mirror the same distances around the new entry
+    const base = activeEntry;
+    const nt = t > 0 && ref > 0 ? Number(fmt(ref - (t - base))) : t;
+    const ns = s > 0 && ref > 0 ? Number(fmt(ref - (s - base))) : s;
     if (t > 0) setTp(fmt(nt));
     if (s > 0) setSl(fmt(ns));
-    if (drawn) onLinesChange({ side: next, entry: ref, tp: nt, sl: ns });
+    if (drawn) {
+      onLinesChange({ side: next, entry: ref, tp: nt, sl: ns, confidence: undefined, reason: undefined });
+    }
   };
 
   const editLevel = (kind: "tp" | "sl", v: string) => {
@@ -419,6 +444,11 @@ export default function QuickTrade({
       setOpen(true);
       return;
     }
+    // the order fills at market, so the market must still be between stop and target
+    if (live > 0 && (isBuy ? live >= num(tp) || live <= num(sl) : live <= num(tp) || live >= num(sl))) {
+      toast.error("Price is already past your target or stop. Get a new signal or edit them.");
+      return;
+    }
 
     tradeInFlightRef.current = true;
     const entryPrice = live || entry;
@@ -435,7 +465,7 @@ export default function QuickTrade({
         amount: amt,
         leverage: lev,
       });
-    } else {
+    } else if (!aiEntry) {
       onLinesChange({ entry: entryPrice });
     }
 
