@@ -90,14 +90,6 @@ interface AdvancedChartProps {
   simPrice?: number | null;
 }
 
-interface TradeParams {
-  symbol: string;
-  side: string;
-  leverage: string;
-  amount: string;
-  entry: number;
-}
-
 interface CoinItem {
   symbol: string;
   base: string;
@@ -1397,7 +1389,6 @@ function VibeTradingUIContent() {
 
   const searchParams = useSearchParams();
 
-  const [isTrading, setIsTrading] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const [isExecuted, setIsExecuted] = useState(false);
   const [activeLines, setActiveLines] = useState<TradeLines | null>(null);
@@ -1420,7 +1411,7 @@ function VibeTradingUIContent() {
   const activeSymbolRef = useRef(activeSymbol);
   activeSymbolRef.current = activeSymbol;
 
-  const canAdjustTpSl = !!activeLines && isExecuted && !isTrading && !isClosing; // only on an open position
+  const canAdjustTpSl = !!activeLines && isExecuted && !isClosing; // only on an open position
 
   /* URL signal -> LoginTrade */
   const applySetup = React.useCallback((d: any) => {
@@ -1482,7 +1473,7 @@ function VibeTradingUIContent() {
 
   // Binance executes TP / SL itself; this keeps the screen in step while the page is open
   useEffect(() => {
-    if (!isExecuted || isTrading || !activeLines || !currentPrice) return;
+    if (!isExecuted || !activeLines || !currentPrice) return;
     if (hasClosedRef.current) return;
 
     const price = parseFloat(currentPrice);
@@ -1499,7 +1490,7 @@ function VibeTradingUIContent() {
       if (tpHit) toast(`Take profit reached ${tp}`);
       else toast.error(`Stop loss reached ${sl}`);
     }
-  }, [currentPrice, isExecuted, isTrading, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentPrice, isExecuted, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     (async () => {
@@ -1633,30 +1624,6 @@ function VibeTradingUIContent() {
     if (isExecuted) syncLevel(kind, price, activeSymbol); // before the order, lines are local only
   };
 
-  const handleAccept = async (tradeParams: TradeParams) => {
-    setIsTrading(true);
-
-    try {
-      const { symbol, side, leverage, amount } = tradeParams;
-      const result = await post("entry/open", { symbol, side, leverage, amount });
-
-      const realEntry = Number(result.entryPrice);
-      liveLevelsRef.current = { tp: 0, sl: 0 };
-      setIsExecuted(true);
-      // only the entry is placed: suggested TP / SL lines are removed, the user drags their own
-      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp: 0, sl: 0 } : prev));
-      toast(`Order placed ${symbol}`);
-
-      return realEntry;
-    } catch (error) {
-      console.error("Trade Error:", error);
-      toast.error(error instanceof Error ? error.message : "An unexpected error occurred");
-      return false;
-    } finally {
-      setIsTrading(false);
-    }
-  };
-
   const handleCloseOrder = async (symbol: string) => {
     if (closingRef.current) return;
     closingRef.current = true;
@@ -1722,19 +1689,13 @@ function VibeTradingUIContent() {
           </div>
 
           <LoginTrade
-            demoBalance={balance}
             email={email}
             symbol={activeSymbol}
             timeframe={activeTimeframe}
             price={currentPrice}
-            isExecuted={isExecuted}
-            isTrading={isTrading}
-            isClosing={isClosing}
             onSignal={drawQuickSignal}
             onLinesChange={handleLinesChange}
             onClear={clearQuickSignal}
-            onTrade={handleAccept}
-            onClose={() => handleCloseOrder(activeSymbol)}
             onOutOfCredits={() => {
               toast("You've run out of credits. Please upgrade your plan.");
               redirectToUpgrade();
