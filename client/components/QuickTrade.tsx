@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
-import { LoaderCircle, MoreHorizontal } from "lucide-react";
+import { ChevronDown, ChevronUp, LoaderCircle } from "lucide-react";
 import { toast } from "sonner";
 
 type Side = "BUY" | "SELL";
@@ -26,7 +25,6 @@ interface QuickTradeProps {
   isExecuted: boolean;
   isTrading: boolean;
   isClosing: boolean;
-  externalTpSl?: { tp?: string; sl?: string; seq: number } | null;
   onSignal: (lines: QuickLines) => void;
   onLinesChange: (patch: Partial<QuickLines>) => void;
   onClear: () => void;
@@ -37,8 +35,6 @@ interface QuickTradeProps {
     side: string;
     leverage: string;
     amount: string;
-    tp: string;
-    sl: string;
     entry: number;
   }) => Promise<number | boolean | void>;
   onClose: () => void;
@@ -59,30 +55,112 @@ const MIN_NOTIONAL = 100;
 const MIN_TARGET = 100;
 const MAX_SHARE = 0.95;
 const MAX_LEV = 125;
-const LEV_MARKS = [1, 25, 50, 75, 100, 125];
-const RR = 3;
-
-const SL_PCT: Record<string, number> = {
-  "1m": 0.002,
-  "5m": 0.003,
-  "15m": 0.005,
-  "1h": 0.01,
-  "4h": 0.02,
-  "1d": 0.04,
-};
+const LEV_OPTIONS = Array.from({ length: MAX_LEV }, (_, i) => i + 1);
+const WHEEL_ITEM_H = 44; // matches h-11 (44px) amount input
 
 const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(" ");
 const num = (v: string) => {
   const x = parseFloat(v);
   return Number.isFinite(x) ? x : 0;
 };
-const fmt = (x: number) => String(Number(x.toFixed(x >= 1000 ? 2 : x >= 1 ? 4 : 8)));
 const fmtPrice = (p: number) => {
   const d = p >= 100 ? 2 : p >= 1 ? 3 : p >= 0.1 ? 4 : 6;
   return p.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 };
 const fmtMoney = (v: number) =>
   v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+/* ---------------- Smooth, zero-lag 1-125x scroll picker ---------------- */
+function LeverageWheel({
+  value,
+  onChange,
+  disabled,
+  wheelRef,
+}: {
+  value: number;
+  onChange: (v: number) => void;
+  disabled?: boolean;
+  wheelRef?: React.RefObject<HTMLDivElement | null>;
+}) {
+  const localRef = useRef<HTMLDivElement>(null);
+  const ref = wheelRef ?? localRef;
+  const rafRef = useRef<number | null>(null);
+  const isScrollingFromUser = useRef(false);
+  const scrollEndTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep scroll position in sync when leverage changes programmatically (auto-fix / setup)
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || isScrollingFromUser.current) return;
+    const targetTop = (Math.min(MAX_LEV, Math.max(1, value)) - 1) * WHEEL_ITEM_H;
+    if (Math.abs(el.scrollTop - targetTop) > 1) {
+      el.scrollTo({ top: targetTop, behavior: "smooth" });
+    }
+  }, [value, ref]);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    };
+  }, []);
+
+  const handleScroll = () => {
+    const el = ref.current;
+    if (!el || disabled) return;
+
+    isScrollingFromUser.current = true;
+    if (scrollEndTimer.current) clearTimeout(scrollEndTimer.current);
+    scrollEndTimer.current = setTimeout(() => {
+      isScrollingFromUser.current = false;
+    }, 150);
+
+    if (rafRef.current) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const idx = Math.round(el.scrollTop / WHEEL_ITEM_H);
+      const next = Math.min(MAX_LEV, Math.max(1, idx + 1));
+      if (next !== value) onChange(next);
+    });
+  };
+
+  return (
+    <div
+      className={cn(
+        "relative h-11 w-[78px] shrink-0 rounded-xl bg-zinc-900/85 overflow-hidden",
+        disabled && "opacity-50 pointer-events-none"
+      )}
+    >
+      {/* Top/bottom fade + subtle up/down scroll hints */}
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-3.5 bg-gradient-to-b from-zinc-950/90 to-transparent flex items-start justify-center pt-0.5 z-10">
+        <ChevronUp size={10} className="text-zinc-500/80" strokeWidth={2.5} />
+      </div>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-3.5 bg-gradient-to-t from-zinc-950/90 to-transparent flex items-end justify-center pb-0.5 z-10">
+        <ChevronDown size={10} className="text-zinc-500/80" strokeWidth={2.5} />
+      </div>
+
+    
+
+      <div
+        ref={ref}
+        onScroll={handleScroll}
+        aria-label="Leverage (scroll up or down 1x to 125x)"
+        title="Scroll up or down (1x–125x)"
+        className="h-full w-full overflow-y-scroll snap-y snap-mandatory scroll-smooth [scrollbar-width:none] [&::-webkit-scrollbar]:hidden overscroll-contain touch-pan-y"
+        style={{ WebkitOverflowScrolling: "touch" }}
+      >
+        {LEV_OPTIONS.map((v) => (
+          <div
+            key={v}
+            className="h-11 w-full snap-center flex items-center justify-center text-base font-semibold tabular-nums text-zinc-100"
+          >
+            {v}x
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export default function QuickTrade({
   email,
@@ -92,7 +170,6 @@ export default function QuickTrade({
   isExecuted,
   isTrading,
   isClosing,
-  externalTpSl,
   onSignal,
   onLinesChange,
   onClear,
@@ -108,11 +185,6 @@ export default function QuickTrade({
   const [leverage, setLeverage] = useState(1);
   const [balance, setBalance] = useState<number | null>(null);
 
-  const [tp, setTp] = useState("");
-  const [sl, setSl] = useState("");
-  const [mode, setMode] = useState<"auto" | "custom">("auto");
-
-  const [open, setOpen] = useState(false);
   const [aiLoading, setAiLoading] = useState(false);
   const [drawn, setDrawn] = useState(false);
   const [entry, setEntry] = useState(0);
@@ -121,6 +193,7 @@ export default function QuickTrade({
   const tradeInFlightRef = useRef(false);
   const autoSetupDoneRef = useRef(false);
   const symbolRef = useRef(symbol);
+  const wheelRef = useRef<HTMLDivElement>(null);
   symbolRef.current = symbol;
 
   const live = parseFloat(price || "") || 0;
@@ -143,7 +216,6 @@ export default function QuickTrade({
   const exceedsBalance = balance !== null && amt > balance + 1e-9;
   const lowNotional = notional < MIN_NOTIONAL;
   const activeEntry = aiEntry || (!locked && live > 0 ? live : entry || live);
-  const levPct = ((lev - 1) / (MAX_LEV - 1)) * 100;
 
   const buildAutoSetup = (avail: number | null): { nextAmt: string; nextLev: number } => {
     const capMargin =
@@ -256,20 +328,15 @@ export default function QuickTrade({
     };
   }, [email, isExecuted]);
 
-  /* ---------------- default 1:3 TP/SL & live entry ---------------- */
+  /* ---------------- entry follows the live price (not for AI signals) ---------------- */
   useEffect(() => {
-    if (locked || !live || aiEntry) return; // AI entry stays fixed
+    if (locked || !live || aiEntry) return;
     setEntry(live);
     if (drawn) onLinesChange({ entry: live });
-    if (mode !== "auto") return;
-    const risk = live * (SL_PCT[timeframe] ?? 0.005);
-    setSl(fmt(isBuy ? live - risk : live + risk));
-    setTp(fmt(isBuy ? live + RR * risk : live - RR * risk));
-  }, [live, side, timeframe, mode, locked, aiEntry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [live, locked, aiEntry]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const resetSignal = () => {
     setDrawn(false);
-    setMode("auto");
     setAiEntry(0);
   };
 
@@ -288,10 +355,7 @@ export default function QuickTrade({
     const entryPx = live > 0 ? live : setup.entry || 0;
     setAiEntry(0);
     setSide(next);
-    setTp(fmt(setup.tp));
-    setSl(fmt(setup.sl));
     if (setup.leverage) setLeverage(Math.min(MAX_LEV, Math.max(1, Math.round(setup.leverage))));
-    setMode("custom");
     setEntry(entryPx);
     setDrawn(true);
     onSignal({ entry: entryPx, tp: setup.tp, sl: setup.sl, side: next, amount: amt, leverage: lev });
@@ -302,13 +366,6 @@ export default function QuickTrade({
     if (wasExecuted.current && !isExecuted) resetSignal();
     wasExecuted.current = isExecuted;
   }, [isExecuted]);
-
-  useEffect(() => {
-    if (!externalTpSl || locked) return;
-    if (externalTpSl.tp !== undefined) setTp(externalTpSl.tp);
-    if (externalTpSl.sl !== undefined) setSl(externalTpSl.sl);
-    setMode("custom");
-  }, [externalTpSl?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // trade box was removed from the chart (trash / Del): drop the pending signal here too
   useEffect(() => {
@@ -348,9 +405,6 @@ export default function QuickTrade({
       }
 
       setSide(next);
-      setTp(fmt(nextTp));
-      setSl(fmt(nextSl));
-      setMode("custom");
       setEntry(signalEntry);
       setAiEntry(signalEntry);
       setDrawn(true);
@@ -375,29 +429,11 @@ export default function QuickTrade({
   const switchSide = (next: Side) => {
     if (next === side || locked) return;
     setSide(next);
-    if (mode === "auto") return;
-
-    // flipping the side discards the AI signal, so the entry follows the market again
-    const ref = live > 0 ? live : activeEntry;
+    // flipping the side discards any signal: entry follows the market, no suggested TP / SL
     setAiEntry(0);
-    const t = num(tp);
-    const s = num(sl);
-    // mirror the same distances around the new entry
-    const base = activeEntry;
-    const nt = t > 0 && ref > 0 ? Number(fmt(ref - (t - base))) : t;
-    const ns = s > 0 && ref > 0 ? Number(fmt(ref - (s - base))) : s;
-    if (t > 0) setTp(fmt(nt));
-    if (s > 0) setSl(fmt(ns));
     if (drawn) {
-      onLinesChange({ side: next, entry: ref, tp: nt, sl: ns, confidence: undefined, reason: undefined });
+      onLinesChange({ side: next, entry: live || activeEntry, tp: 0, sl: 0, confidence: undefined, reason: undefined });
     }
-  };
-
-  const editLevel = (kind: "tp" | "sl", v: string) => {
-    kind === "tp" ? setTp(v) : setSl(v);
-    setMode("custom");
-    const n = parseFloat(v);
-    if (drawn && Number.isFinite(n) && n > 0) onLinesChange({ [kind]: n });
   };
 
   const trade = async () => {
@@ -436,20 +472,9 @@ export default function QuickTrade({
       toast.error(
         `Min position is $${MIN_NOTIONAL}. Need $${minMarginAtLev.toFixed(2)} at ${lev}x or raise leverage.`
       );
-      setOpen(true);
+      wheelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       return;
     }
-    if (!(num(tp) > 0) || !(num(sl) > 0)) {
-      toast.error("Enter Take Profit and Stop Loss");
-      setOpen(true);
-      return;
-    }
-    // the order fills at market, so the market must still be between stop and target
-    if (live > 0 && (isBuy ? live >= num(tp) || live <= num(sl) : live <= num(tp) || live >= num(sl))) {
-      toast.error("Price is already past your target or stop. Get a new signal or edit them.");
-      return;
-    }
-
     tradeInFlightRef.current = true;
     const entryPrice = live || entry;
     setEntry(entryPrice);
@@ -459,8 +484,8 @@ export default function QuickTrade({
       drewHere = true;
       onSignal({
         entry: entryPrice,
-        tp: num(tp),
-        sl: num(sl),
+        tp: 0,
+        sl: 0,
         side,
         amount: amt,
         leverage: lev,
@@ -475,8 +500,6 @@ export default function QuickTrade({
         side,
         leverage: String(lev),
         amount: String(amt),
-        tp,
-        sl,
         entry: entryPrice,
       });
       if (res === false && drewHere) {
@@ -492,7 +515,7 @@ export default function QuickTrade({
 
   return (
     <div
-      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto  md:pt-4"
+      className="w-full max-w-full overflow-x-hidden bg-black px-3.5 text-zinc-100 select-none md:w-[300px] md:shrink-0 md:h-full md:overflow-y-auto md:pt-4"
       style={{ paddingBottom: "max(14px, env(safe-area-inset-bottom))" }}
     >
       {/* Row 1: connected SELL / BUY split button with AI centered */}
@@ -542,7 +565,7 @@ export default function QuickTrade({
         </button>
       </div>
 
-      {/* Row 2: Amount + 3-dots toggle (no leverage badge here) */}
+      {/* Row 2: Amount + smooth scroll Leverage picker (1-125x) */}
       <div className="flex items-center gap-2 mt-2.5 min-w-0">
         <div className="flex-1 min-w-0 h-11 flex items-center gap-1.5 px-3 rounded-xl bg-zinc-900/85 focus-within:bg-zinc-900 transition-colors">
           <span className="text-zinc-500 text-base font-medium shrink-0">$</span>
@@ -563,108 +586,13 @@ export default function QuickTrade({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setOpen((v) => !v)}
-          aria-label="Toggle leverage, TP and SL"
-          className={cn(
-            "h-11 w-11 shrink-0 rounded-xl flex items-center justify-center transition-colors cursor-pointer",
-            open ? "bg-zinc-800 text-white" : "bg-zinc-900/85 text-zinc-300 hover:bg-zinc-900"
-          )}
-        >
-          <MoreHorizontal size={18} />
-        </button>
+        <LeverageWheel
+          value={lev}
+          onChange={setLeverage}
+          disabled={locked}
+          wheelRef={wheelRef}
+        />
       </div>
-
-      {/* Expandable Drawer: leverage line, TP/SL */}
-      <AnimatePresence initial={false}>
-        {open && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-            className="overflow-hidden"
-          >
-            <div className="pt-2.5 space-y-2">
-              {/* Leverage slider (only place leverage value is shown) */}
-              <div className="px-3.5 py-2.5 rounded-xl bg-zinc-900/85 space-y-1.5">
-                <div className="flex items-center justify-between text-xs text-zinc-400">
-                  <span>Leverage</span>
-                  <span className="text-zinc-100 font-semibold tabular-nums">{lev}x</span>
-                </div>
-
-                <div className="relative px-1 py-2">
-                  <div className="relative h-[3px] rounded-full bg-white/15 mx-1">
-                    <div
-                      className="absolute left-0 top-0 h-full rounded-full bg-white transition-all"
-                      style={{ width: `${levPct}%` }}
-                    />
-                    <div
-                      className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white border-2 border-black shadow transition-all"
-                      style={{ left: `${levPct}%` }}
-                    />
-                    {LEV_MARKS.map((v) => (
-                      <div
-                        key={v}
-                        className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full border border-white/30"
-                        style={{
-                          left: `${((v - 1) / (MAX_LEV - 1)) * 100}%`,
-                          background: "#ffffff",
-                        }}
-                      />
-                    ))}
-                  </div>
-
-                  <input
-                    disabled={locked}
-                    type="range"
-                    min={1}
-                    max={MAX_LEV}
-                    step={1}
-                    value={lev}
-                    onChange={(e) => setLeverage(parseInt(e.target.value, 10))}
-                    aria-label="Leverage"
-                    className="absolute inset-0 w-full opacity-0 cursor-pointer disabled:cursor-not-allowed"
-                  />
-                </div>
-
-                <div className="flex justify-between text-[9px] text-white/25 px-1 tabular-nums">
-                  {LEV_MARKS.map((v) => (
-                    <span key={v}>{v}x</span>
-                  ))}
-                </div>
-              </div>
-
-              {/* TP / SL */}
-              {(
-                [
-                  { k: "tp", label: "Take profit", val: tp },
-                  { k: "sl", label: "Stop loss", val: sl },
-                ] as const
-              ).map((r) => (
-                <div
-                  key={r.k}
-                  className="h-10 flex items-center gap-2.5 px-3.5 rounded-xl bg-zinc-900/85"
-                >
-                  <span className="text-xs font-medium w-[70px] shrink-0 text-zinc-400">
-                    {r.label}
-                  </span>
-                  <input
-                    disabled={locked}
-                    type="number"
-                    inputMode="decimal"
-                    value={r.val}
-                    onChange={(e) => editLevel(r.k, e.target.value)}
-                    placeholder="Required"
-                    className="flex-1 min-w-0 bg-transparent outline-none text-right text-zinc-100 placeholder:text-zinc-600 text-sm font-medium tabular-nums p-0 focus:ring-0 disabled:opacity-30"
-                  />
-                </div>
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Separate full-width Place Order / Close button at bottom */}
       <button

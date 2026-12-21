@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback, memo, Suspense } from "react";
 import QuickTrade, { type QuickLines } from "@/components/QuickTrade";
 import Navbar from "@/components/Navbar";
-import { ChevronDown, X, Search, Trash2 } from "lucide-react";
+import { ChevronDown, X, Search } from "lucide-react";
 import { supabase } from "@/lib/supabaseClient";
 import { toast } from "sonner";
 import * as LightweightCharts from "lightweight-charts";
@@ -13,6 +13,8 @@ import { useSearchParams } from "next/navigation";
 const cn = (...classes: (string | boolean | undefined | null)[]) => classes.filter(Boolean).join(" ");
 
 /* ---------------- types ---------------- */
+
+type Kind = "tp" | "sl";
 
 interface TradeLines {
   entry: number;
@@ -24,12 +26,6 @@ interface TradeLines {
   startTime?: number;
   confidence?: number;
   reason?: string;
-}
-
-interface ExternalTpSl {
-  tp?: string;
-  sl?: string;
-  seq: number;
 }
 
 interface AdvancedChartProps {
@@ -45,6 +41,7 @@ interface AdvancedChartProps {
   isExecuted?: boolean;
   canAdjustTpSl?: boolean;
   onTpSlChange?: (patch: { tp?: number; sl?: number }) => void;
+  onTpSlCommit?: (kind: Kind, price: number) => void; // drag released, added or removed (0)
 }
 
 interface TradeParams {
@@ -52,8 +49,6 @@ interface TradeParams {
   side: string;
   leverage: string;
   amount: string;
-  tp: string;
-  sl: string;
   entry: number;
 }
 
@@ -263,6 +258,7 @@ interface TradeBox {
   tpPnl: number;
   slPnl: number;
   pnl: number | null;
+  ref: number; // TP / SL must stay on the correct side of this price
   confidence?: number;
   reason?: string;
 }
@@ -284,6 +280,7 @@ interface TradeBoxDeps {
   secsRef: React.MutableRefObject<number>;
   ready: boolean;
   onEdit?: (patch: { tp?: number; sl?: number }) => void;
+  onCommit?: (kind: Kind, price: number) => void;
   onRemove?: () => void;
   onCloseTrade?: () => void;
 }
@@ -297,6 +294,7 @@ function useTradeBox({
   secsRef,
   ready,
   onEdit,
+  onCommit,
   onRemove,
   onCloseTrade,
 }: TradeBoxDeps) {
@@ -304,8 +302,8 @@ function useTradeBox({
   const boxRef = useRef<TradeBox | null>(null);
   const selectedRef = useRef(false);
   const dirtyRef = useRef(true);
-  const cbRef = useRef({ onEdit, onRemove, onCloseTrade });
-  cbRef.current = { onEdit, onRemove, onCloseTrade };
+  const cbRef = useRef({ onEdit, onCommit, onRemove, onCloseTrade });
+  cbRef.current = { onEdit, onCommit, onRemove, onCloseTrade };
 
   const bump = useCallback(() => {
     dirtyRef.current = true;
@@ -344,8 +342,6 @@ function useTradeBox({
     bump();
   }, [bump]);
 
-  const closeTrade = useCallback(() => cbRef.current.onCloseTrade?.(), []);
-
   // engine: rendering, hit-testing, TP / SL dragging
   useEffect(() => {
     const chart = chartRef.current;
@@ -358,7 +354,9 @@ function useTradeBox({
 
     container.style.touchAction = "none";
 
-    let drag: { handle: 1 | 2; moved: boolean; sx: number; sy: number } | null = null;
+    let drag: { kind: Kind; moved: boolean; added: boolean; sy: number; from: number } | null = null;
+    // clickable areas of the line labels, rebuilt on every draw
+    let hits: { x: number; y: number; w: number; h: number; act: string }[] = [];
     let swallow = false;
 
     const rel = (e: { clientX: number; clientY: number }) => {
@@ -393,47 +391,47 @@ function useTradeBox({
       const x0 = toX(b.t0);
       const x1 = toX(b.t1);
       const ye = toY(b.entry);
-      const yt = toY(b.tp);
-      const ys = toY(b.sl);
-      if (x0 == null || x1 == null || ye == null || yt == null || ys == null) return null;
-      return { b, xl: Math.min(x0, x1), wd: Math.abs(x1 - x0), xr: Math.max(x0, x1), ye, yt, ys };
+      if (x0 == null || x1 == null || ye == null) return null;
+      const yt = b.tp > 0 ? toY(b.tp) : null;
+      const ys = b.sl > 0 ? toY(b.sl) : null;
+      return { b, xl: Math.min(x0, x1), wd: Math.abs(x1 - x0), ye, yt, ys };
     };
 
-    const hitBox = (x: number, y: number) => {
+    // returns what is under the pointer: a label button, a draggable line, or the box
+    const hitAt = (x: number, y: number): string | null => {
       const g = geometry();
-      if (!g) return false;
-      return (
-        x >= g.xl &&
-        x <= g.xl + g.wd &&
-        y >= Math.min(g.ye, g.yt, g.ys) &&
-        y <= Math.max(g.ye, g.yt, g.ys)
-      );
+      if (!g) return null;
+      const h = hits.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+      if (h) return h.act;
+      if (g.b.editable) {
+        if (g.yt != null && Math.abs(y - g.yt) <= 6) return "drag-tp";
+        if (g.ys != null && Math.abs(y - g.ys) <= 6) return "drag-sl";
+      }
+      const ys = [g.ye, g.yt ?? g.ye, g.ys ?? g.ye];
+      const inBox = x >= g.xl && x <= g.xl + g.wd && y >= Math.min(...ys) - 6 && y <= Math.max(...ys) + 6;
+      return inBox || Math.abs(y - g.ye) <= 6 ? "box" : null;
     };
 
-    const hitHandle = (x: number, y: number): 1 | 2 | null => {
-      const g = geometry();
-      if (!g || !g.b.editable || !selectedRef.current) return null;
-      if (Math.hypot(x - g.xr, y - g.yt) <= 10) return 1;
-      if (Math.hypot(x - g.xr, y - g.ys) <= 10) return 2;
-      return null;
-    };
-
-    // only TP / SL move (price only); the entry is fixed
-    const moveHandle = (handle: 1 | 2, raw: number) => {
+    const setLevel = (kind: Kind, raw: number) => {
       const b = boxRef.current;
       if (!b) return;
       const isBuy = b.side.toUpperCase() === "BUY";
-      const abs = Math.abs(b.entry);
-      const decimals =
-        abs >= 100 ? 2 : abs >= 10 ? 3 : abs >= 1 ? 4 : abs >= 0.1 ? 4 : abs >= 0.01 ? 5 : abs >= 0.001 ? 6 : abs >= 0.0001 ? 7 : 8;
-      const minStep = Math.pow(10, -decimals);
-      let next: number;
-      if (handle === 1) next = isBuy ? Math.max(b.entry + minStep, raw) : Math.min(b.entry - minStep, raw);
-      else next = isBuy ? Math.min(b.entry - minStep, raw) : Math.max(b.entry + minStep, raw);
-      next = Math.max(minStep, Number(next.toFixed(decimals)));
-      if (handle === 1) b.tp = next;
-      else b.sl = next;
-      cbRef.current.onEdit?.(handle === 1 ? { tp: next } : { sl: next });
+      const abs = Math.abs(b.ref);
+      const decimals = abs >= 100 ? 2 : abs >= 1 ? 4 : abs >= 0.01 ? 5 : 8;
+      const step = Math.pow(10, -decimals);
+      const above = isBuy === (kind === "tp");
+      const clamped = above ? Math.max(b.ref + step, raw) : Math.min(b.ref - step, raw);
+      const next = Math.max(step, Number(clamped.toFixed(decimals)));
+      b[kind] = next;
+      cbRef.current.onEdit?.({ [kind]: next });
+    };
+
+    // used when the TP / SL button is clicked without dragging
+    const defaultLevel = (kind: Kind) => {
+      const b = boxRef.current!;
+      const up = (b.side.toUpperCase() === "BUY") === (kind === "tp");
+      const dist = b.ref * (kind === "tp" ? 0.006 : 0.003);
+      return up ? b.ref + dist : b.ref - dist;
     };
 
     /* ---- rendering ---- */
@@ -490,7 +488,7 @@ function useTradeBox({
       const bw = pad * 2 + Math.max(...widths);
       const bh = lines.length * lh + pad;
       const bx = Math.max(8, Math.min(cx - bw / 2, plotW - bw - 8));
-      const by = Math.max(8, Math.min(cy - bh / 2, plotH - bh - 8));
+      const by = Math.max(8, cy + 14 + bh <= plotH - 8 ? cy + 14 : cy - 14 - bh);
 
       ctx.fillStyle = "#1c1c1c";
       rr(bx, by, bw, bh, 6);
@@ -513,65 +511,140 @@ function useTradeBox({
       ctx.stroke();
     };
 
+    // TradingView-style label: joined segments with a coloured border
+    const tag = (y: number, color: string, segs: { text: string; act: string; solid?: boolean; fg?: string }[]) => {
+  const H = 22;
+  const top = y - H / 2;
+  ctx.font = FONT;
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  ctx.lineWidth = 1;
+
+  const widths = segs.map((s) => Math.max(24, ctx.measureText(s.text).width + 18));
+  const total = widths.reduce((a, v) => a + v, 0);
+  const left = Math.max(8, Math.round(dims().plotW - 8 - total)); // right side
+
+  // dark pill with a soft shadow
+  ctx.save();
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 3;
+  ctx.fillStyle = "#111418";
+  rr(left, top, total, H, 6);
+  ctx.fill();
+  ctx.restore();
+
+  // segments, clipped to the rounded shape
+  ctx.save();
+  rr(left, top, total, H, 6);
+  ctx.clip();
+  let x = left;
+  segs.forEach((s, i) => {
+    const w = widths[i];
+    if (s.solid) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, top, w, H);
+    } else if (i > 0) {
+      ctx.fillStyle = "rgba(255,255,255,0.1)"; // thin divider
+      ctx.fillRect(x, top + 5, 1, H - 10);
+    }
+    ctx.fillStyle = s.fg ?? (s.solid ? "#000" : "#e5e7eb");
+    ctx.fillText(s.text, x + w / 2, y + 0.5);
+    hits.push({ x, y: y - 15, w, h: 30, act: s.act }); // bigger touch area
+    x += w;
+  });
+  ctx.restore();
+
+  // faint coloured outline
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.strokeStyle = color;
+  rr(left + 0.5, top + 0.5, total - 1, H - 1, 6);
+  ctx.stroke();
+  ctx.restore();
+};
+
     const draw = () => {
       const { w, h, plotW, plotH } = dims();
       const dpr = window.devicePixelRatio || 1;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      hits = [];
 
       const g = geometry();
       if (!g) return;
       const { b, xl, wd, ye, yt, ys } = g;
+      const isLong = b.side.toUpperCase() === "BUY";
+      const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
+      const GREEN = "#00E676";
+      const RED = "#FF1744";
+      const BLUE = isLong ? "#3b82f6" : RED;
+
       ctx.save();
       ctx.beginPath();
       ctx.rect(0, 0, plotW, plotH);
       ctx.clip();
 
-      ctx.setLineDash([]);
-      ctx.fillStyle = "rgba(0,230,118,0.18)";
-      ctx.fillRect(xl, Math.min(ye, yt), wd, Math.abs(yt - ye));
-      ctx.fillStyle = "rgba(255,23,68,0.18)";
-      ctx.fillRect(xl, Math.min(ye, ys), wd, Math.abs(ys - ye));
+      const level = (y: number, color: string, dash: number[]) => {
+        ctx.setLineDash(dash);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1;
+        line({ x: 0, y }, { x: plotW, y });
+        ctx.setLineDash([]);
+      };
 
-      ctx.lineWidth = 1.5;
-      ctx.lineCap = "round";
-      ctx.strokeStyle = "#00E676";
-      line({ x: xl, y: yt }, { x: xl + wd, y: yt });
-      ctx.strokeStyle = "#FF1744";
-      line({ x: xl, y: ys }, { x: xl + wd, y: ys });
-      ctx.strokeStyle = "rgba(255,255,255,0.75)";
-      line({ x: xl, y: ye }, { x: xl + wd, y: ye });
-
-      const isEditing = !!drag && drag.moved;
-      const selected = selectedRef.current && !isEditing;
-      const mx = xl + wd / 2;
-      const usd = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(2)} USD`;
-
-      if (selected) {
-        const pct = (p: number) => `${p >= b.entry ? "+" : ""}${(((p - b.entry) / b.entry) * 100).toFixed(2)}%`;
-        pill(`Target ${fmtP(b.tp)} (${pct(b.tp)})  ${usd(b.tpPnl)}`, mx, yt + (yt < ye ? 14 : -14), "rgba(0,230,118,0.92)", "#000", "center");
-        pill(`Stop ${fmtP(b.sl)} (${pct(b.sl)})  ${usd(b.slPnl)}`, mx, ys + (ys < ye ? 14 : -14), "rgba(255,23,68,0.92)", "#fff", "center");
+      if (yt != null) {
+        ctx.fillStyle = "rgba(0,230,118,0.14)";
+        ctx.fillRect(xl, Math.min(ye, yt), wd, Math.abs(yt - ye));
+        level(yt, GREEN, [5, 4]);
       }
+      if (ys != null) {
+        ctx.fillStyle = "rgba(255,23,68,0.14)";
+        ctx.fillRect(xl, Math.min(ye, ys), wd, Math.abs(ys - ye));
+        level(ys, RED, [5, 4]);
+      }
+      level(ye, BLUE, []);
 
-      // middle line: confidence + reason, only when the box is clicked
-      if (selected && b.confidence !== undefined) {
-        aiCard(`${b.confidence}%`, b.reason ?? "", mx, ye, plotW, plotH);
+      const entrySegs: { text: string; act: string; solid?: boolean; fg?: string }[] = [
+        { text: `${isLong ? "Long" : "Short"} ${b.qty}`, act: "box", solid: true, fg: "#fff" },
+      ];
+      if (b.executed && b.pnl != null) entrySegs.push({ text: usd(b.pnl), act: "box", fg: b.pnl >= 0 ? GREEN : RED });
+      if (b.editable && yt == null && b.tp <= 0) entrySegs.push({ text: "TP", act: "add-tp", fg: GREEN });
+      if (b.editable && ys == null && b.sl <= 0) entrySegs.push({ text: "SL", act: "add-sl", fg: RED });
+      if (!b.executed || b.canClose) entrySegs.push({ text: "✕", act: "x-entry" });
+      tag(ye, BLUE, entrySegs);
+
+      const exit = (kind: Kind, y: number, price: number, pnl: number, color: string) => {
+        const segs = [
+          { text: `${kind.toUpperCase()} ${fmtP(price)}`, act: b.editable ? `drag-${kind}` : "box", solid: true },
+          { text: usd(pnl), act: b.editable ? `drag-${kind}` : "box" },
+        ];
+        if (b.editable) segs.push({ text: "✕", act: `x-${kind}`, solid: false });
+        tag(y, color, segs);
+      };
+      if (yt != null) exit("tp", yt, b.tp, b.tpPnl, GREEN);
+      if (ys != null) exit("sl", ys, b.sl, b.slPnl, RED);
+
+      // AI confidence + reason, only when the box is clicked
+      if (selectedRef.current && !drag && b.confidence !== undefined) {
+        aiCard(`${b.confidence}%`, b.reason ?? "", xl + wd / 2, ye, plotW, plotH);
       }
       ctx.restore();
 
-      // handles (TP / SL) for the selected, editable box
-      if (selectedRef.current && b.editable) {
-        for (const y of [yt, ys]) {
-          ctx.beginPath();
-          ctx.arc(xl + wd, y, 5, 0, Math.PI * 2);
-          ctx.fillStyle = "#0d0d0d";
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#fff";
-          ctx.setLineDash([]);
-          ctx.stroke();
-        }
-      }
+      // price tags on the right axis
+      const axis = (y: number | null, price: number, color: string, fg: string) => {
+        if (y == null || y < 0 || y > plotH) return;
+        ctx.fillStyle = color;
+        ctx.fillRect(plotW, y - 9, w - plotW, 18);
+        ctx.fillStyle = fg;
+        ctx.font = FONT;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(fmtP(price), plotW + (w - plotW) / 2, y + 0.5);
+      };
+      axis(ye, b.entry, BLUE, "#fff");
+      axis(yt, b.tp, GREEN, "#000");
+      axis(ys, b.sl, RED, "#fff");
     };
 
     /* ---- pointer / keyboard ---- */
@@ -582,32 +655,41 @@ function useTradeBox({
       const { plotW, plotH } = dims();
       if (x > plotW || y > plotH) return; // axes belong to the chart
 
-      const handle = hitHandle(x, y);
-      if (handle) {
-        swallow = true;
-        e.preventDefault();
-        e.stopPropagation();
-        drag = { handle, moved: false, sx: x, sy: y };
-        dirtyRef.current = true;
-        return;
-      }
-
-      if (hitBox(x, y)) {
-        swallow = true;
-        e.preventDefault();
-        e.stopPropagation();
-        if (!selectedRef.current) {
-          selectedRef.current = true;
+      const act = hitAt(x, y);
+      if (!act) {
+        if (selectedRef.current) {
+          selectedRef.current = false;
           bump();
         }
-        dirtyRef.current = true;
         return;
       }
 
-      if (selectedRef.current) {
-        selectedRef.current = false;
+      swallow = true;
+      e.preventDefault();
+      e.stopPropagation();
+      const b = boxRef.current!;
+
+      if (act === "x-entry") {
+        if (b.executed) cbRef.current.onCloseTrade?.();
+        else removeTrade();
+        return;
+      }
+      if (act === "x-tp" || act === "x-sl") {
+        const kind = act.slice(2) as Kind;
+        b[kind] = 0;
+        cbRef.current.onEdit?.({ [kind]: 0 });
+        cbRef.current.onCommit?.(kind, 0);
+        dirtyRef.current = true;
+        return;
+      }
+      if (act !== "box") {
+        const [verb, kind] = act.split("-") as [string, Kind];
+        drag = { kind, moved: false, added: verb === "add", sy: y, from: b[kind] };
+      } else if (!selectedRef.current) {
+        selectedRef.current = true;
         bump();
       }
+      dirtyRef.current = true;
     };
 
     const swallowLegacy = (e: Event) => {
@@ -618,25 +700,35 @@ function useTradeBox({
       const { x, y } = rel(e);
 
       if (drag) {
-        if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 3) return;
+        if (!drag.moved && Math.abs(y - drag.sy) < 3) return;
         const price = series.coordinateToPrice(y) as number | null;
         if (price == null) return;
         drag.moved = true;
-        moveHandle(drag.handle, price);
+        setLevel(drag.kind, price);
         dirtyRef.current = true;
         return;
       }
 
-      const inside = container.contains(e.target as Node);
-      container.classList.toggle("dt-hover", inside && (hitBox(x, y) || !!hitHandle(x, y)));
+      const act = container.contains(e.target as Node) ? hitAt(x, y) : null;
+      container.classList.toggle("dt-grab", !!act?.startsWith("drag"));
+      container.classList.toggle("dt-hover", !!act && !act.startsWith("drag"));
     };
 
-    const onUp = () => {
+    // the order is only sent to Binance when the drag is released
+    const onUp = (e: PointerEvent) => {
       swallow = false;
-      if (drag) {
-        drag = null;
-        dirtyRef.current = true;
+      const d = drag;
+      drag = null;
+      const b = boxRef.current;
+      if (!d || !b) return;
+      if (e.type === "pointercancel") {
+        b[d.kind] = d.from;
+        cbRef.current.onEdit?.({ [d.kind]: d.from });
+      } else {
+        if (d.added && !d.moved) setLevel(d.kind, defaultLevel(d.kind));
+        if (d.moved || d.added) cbRef.current.onCommit?.(d.kind, b[d.kind]);
       }
+      dirtyRef.current = true;
     };
 
     const onKey = (e: KeyboardEvent) => {
@@ -714,55 +806,9 @@ function useTradeBox({
   }, [ready]);
 
   return {
-    selected: selectedRef.current ? boxRef.current : null,
     setTrade,
-    removeTrade,
-    closeTrade,
   };
 }
-
-type TradeBoxApi = ReturnType<typeof useTradeBox>;
-
-/* small bar under the chart when the trade box is selected */
-const TradeBar = memo(function TradeBar({ api }: { api: TradeBoxApi }) {
-  const b = api.selected;
-  if (!b) return null;
-  const isLong = b.side.toUpperCase() === "BUY";
-
-  return (
-    <div className="absolute z-20 inset-x-0 mx-auto w-fit bottom-10 md:bottom-12 max-w-[calc(100%-1rem)] rounded-2xl bg-[#0d0d0d] shadow-2xl flex items-center gap-1 p-1.5 overflow-x-auto dt-noscroll">
-      <span className="px-2 shrink-0 text-[11px] font-semibold text-white/50 whitespace-nowrap">
-        Trade position, {isLong ? "Long" : "Short"}
-      </span>
-      <div className="shrink-0 w-px h-5 bg-white/10 mx-1" />
-      {b.executed ? (
-        <button
-          onClick={api.closeTrade}
-          disabled={!b.canClose}
-          className="px-3 h-8 shrink-0 rounded-lg text-[12px] font-semibold text-white/80 hover:bg-zinc-800 hover:text-[#FF1744] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          Close position
-        </button>
-      ) : (
-        <>
-          {b.editable && (
-            <span className="px-2 shrink-0 text-[11px] text-white/40 whitespace-nowrap hidden sm:inline">
-              Drag target or stop to adjust
-            </span>
-          )}
-          <button
-            title="Remove (Del)"
-            aria-label="Remove trade box"
-            onClick={api.removeTrade}
-            className="relative flex items-center justify-center w-8 h-8 shrink-0 rounded-lg text-white/60 hover:text-[#FF1744] hover:bg-zinc-800 transition-colors cursor-pointer"
-          >
-            <Trash2 size={15} />
-          </button>
-        </>
-      )}
-    </div>
-  );
-});
 
 /* ---------------- chart ---------------- */
 
@@ -833,6 +879,7 @@ const AdvancedChart = memo(function AdvancedChart({
   isExecuted = false,
   canAdjustTpSl = false,
   onTpSlChange,
+  onTpSlCommit,
 }: AdvancedChartProps) {
   const chartInstance = useRef<LightweightCharts.IChartApi | null>(null);
   const seriesRef = useRef<LightweightCharts.ISeriesApi<"Candlestick"> | null>(null);
@@ -861,6 +908,7 @@ const AdvancedChart = memo(function AdvancedChart({
     secsRef,
     ready: isChartReady,
     onEdit: onTpSlChange,
+    onCommit: onTpSlCommit,
     onRemove: onRemoveTrade,
     onCloseTrade: onClose,
   });
@@ -1127,8 +1175,8 @@ const AdvancedChart = memo(function AdvancedChart({
     const { entry, side, amount = 0, leverage = 1 } = tradeLines;
     const isBuy = side.toUpperCase() === "BUY";
     const valid = (v: number) => Number.isFinite(v) && v > 0;
-    const tp = valid(tradeLines.tp) ? tradeLines.tp : entry;
-    const sl = valid(tradeLines.sl) ? tradeLines.sl : entry;
+    const tp = valid(tradeLines.tp) ? tradeLines.tp : 0; // 0 = not set
+    const sl = valid(tradeLines.sl) ? tradeLines.sl : 0;
     const pnlAt = (target: number) => amount * leverage * (isBuy ? (target - entry) / entry : (entry - target) / entry);
 
     const secs = INTERVAL_SECS[interval] || 30;
@@ -1150,6 +1198,7 @@ const AdvancedChart = memo(function AdvancedChart({
       pnl: livePrice !== null ? pnlAt(livePrice) : null,
       confidence: tradeLines.confidence,
       reason: tradeLines.reason,
+      ref: isExecuted && livePrice ? livePrice : entry,
     });
   }, [tradeLines, livePrice, interval, canAdjustTpSl, isExecuted, canClose, setTrade]);
 
@@ -1157,8 +1206,7 @@ const AdvancedChart = memo(function AdvancedChart({
     <div className="flex-1 min-h-0 w-full bg-black relative overflow-hidden flex flex-col">
       <style>{`
         .dt-hover, .dt-hover * { cursor: pointer !important; }
-        .dt-noscroll { scrollbar-width: none; }
-        .dt-noscroll::-webkit-scrollbar { display: none; }
+        .dt-grab, .dt-grab * { cursor: ns-resize !important; }
       `}</style>
 
       <div className="absolute top-0 left-0 z-20 flex items-center gap-1 pointer-events-none p-2">
@@ -1188,8 +1236,6 @@ const AdvancedChart = memo(function AdvancedChart({
 
       {/* trade box layer (never intercepts events; the engine listens on the chart container) */}
       <canvas ref={canvasRef} className="absolute inset-0 z-[5] h-full w-full pointer-events-none" />
-
-      <TradeBar api={tradeBox} />
     </div>
   );
 });
@@ -1222,6 +1268,9 @@ function parseSignal(params: URLSearchParams) {
 
 function VibeTradingUIContent() {
   const hasClosedRef = useRef(false);
+  const closingRef = useRef(false);
+  const liveLevelsRef = useRef({ tp: 0, sl: 0 }); // orders that really exist on Binance
+  const queueRef = useRef<Promise<void>>(Promise.resolve()); // TP / SL requests run one by one
   const signalHandledRef = useRef(false);
 
   const searchParams = useSearchParams();
@@ -1230,19 +1279,17 @@ function VibeTradingUIContent() {
   const [isClosing, setIsClosing] = useState(false);
   const [isExecuted, setIsExecuted] = useState(false);
   const [activeLines, setActiveLines] = useState<TradeLines | null>(null);
-  const [chartTpSl, setChartTpSl] = useState<ExternalTpSl | null>(null);
   const [currentPrice, setCurrentPrice] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [activeSymbol, setActiveSymbol] = useState("BTC/USDT");
   const [activeTimeframe, setActiveTimeframe] = useState(DEFAULT_INTERVAL);
-  const [isWidgetActive, setIsWidgetActive] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
   const [pendingSetup, setPendingSetup] = useState<any>(null);
 
   const activeSymbolRef = useRef(activeSymbol);
   activeSymbolRef.current = activeSymbol;
 
-  const canAdjustTpSl = !!activeLines && isWidgetActive && !isTrading && !isExecuted;
+  const canAdjustTpSl = !!activeLines && isExecuted && !isTrading && !isClosing; // only on an open position
 
   /* URL signal -> QuickTrade */
   const applySetup = React.useCallback((d: any) => {
@@ -1275,23 +1322,14 @@ function VibeTradingUIContent() {
         ...(patch.sl !== undefined ? { sl: patch.sl } : {}),
       };
     });
-    setChartTpSl((prev) => ({
-      tp: patch.tp !== undefined ? String(patch.tp) : undefined,
-      sl: patch.sl !== undefined ? String(patch.sl) : undefined,
-      seq: (prev?.seq ?? 0) + 1,
-    }));
   }, []);
 
   const drawQuickSignal = React.useCallback((l: QuickLines) => {
-    setIsWidgetActive(true);
-    setChartTpSl(null);
     setActiveLines({ ...l, startTime: Math.floor(Date.now() / 1000) });
   }, []);
 
   const clearQuickSignal = React.useCallback(() => {
     setActiveLines(null);
-    setChartTpSl(null);
-    setIsWidgetActive(false);
   }, []);
 
   // QuickTrade still reports AI chart payloads; the chart no longer uses them
@@ -1310,25 +1348,25 @@ function VibeTradingUIContent() {
     if (isExecuted) hasClosedRef.current = false;
   }, [isExecuted]);
 
-  // auto close on TP / SL hit
+  // Binance executes TP / SL itself; this keeps the screen in step while the page is open
   useEffect(() => {
-    if (!isExecuted || !activeLines || !currentPrice) return;
+    if (!isExecuted || isTrading || !activeLines || !currentPrice) return;
     if (hasClosedRef.current) return;
 
     const price = parseFloat(currentPrice);
-    const { tp, sl, side } = activeLines;
-    const isBuy = side.toUpperCase() === "BUY";
+    const { tp, sl } = liveLevelsRef.current;
+    const isBuy = activeLines.side.toUpperCase() === "BUY";
 
-    const tpHit = isBuy ? price >= tp : price <= tp;
-    const slHit = isBuy ? price <= sl : price >= sl;
+    const tpHit = tp > 0 && (isBuy ? price >= tp : price <= tp);
+    const slHit = sl > 0 && (isBuy ? price <= sl : price >= sl);
 
     if (tpHit || slHit) {
       hasClosedRef.current = true;
       handleCloseOrder(activeSymbol);
-      if (tpHit) toast(`TAKE PROFIT HIT ${tp}`);
-      else toast.error(`STOP LOSS HIT ${sl}`);
+      if (tpHit) toast(`Take profit reached ${tp}`);
+      else toast.error(`Stop loss reached ${sl}`);
     }
-  }, [currentPrice, isExecuted, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [currentPrice, isExecuted, isTrading, activeLines, activeSymbol]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     (async () => {
@@ -1357,6 +1395,48 @@ function VibeTradingUIContent() {
     window.location.href = `https://mellvitta.vercel.app/pricing?email=${encodeURIComponent(email)}`;
   };
 
+  const post = async (path: string, fields: Record<string, string>) => {
+    const formData = new FormData();
+    formData.append("email", email);
+    Object.entries(fields).forEach(([k, v]) => formData.append(k, v));
+    const response = await fetch(`https://api.richacle.com/api/${path}`, { method: "POST", body: formData });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(typeof result.detail === "string" ? result.detail : "Request failed");
+    }
+    return result;
+  };
+
+  // create, modify or cancel (price 0) one TP / SL order
+  const syncLevel = (kind: Kind, price: number, symbol: string) => {
+    queueRef.current = queueRef.current.then(async () => {
+      const old = liveLevelsRef.current[kind];
+      const name = kind === "tp" ? "Take profit" : "Stop loss";
+      if (!price && !old) return;
+      try {
+        if (!price) {
+          await post(`${kind}/cancel`, { symbol }).catch((e) => {
+            if (!String(e.message).startsWith("No open order")) throw e;
+          });
+          liveLevelsRef.current[kind] = 0;
+          toast(`${name} removed`);
+        } else {
+          const res = await post(`${kind}/${old ? "modify" : "create"}`, { symbol, price: String(price) });
+          liveLevelsRef.current[kind] = Number(res.price) || price;
+          toast(`${name} set at ${liveLevelsRef.current[kind]}`);
+        }
+      } catch (error) {
+        toast.error(`${name}: ${error instanceof Error ? error.message : "Request failed"}`);
+        handleChartTpSlChange({ [kind]: old }); // put the line back
+      }
+    });
+    return queueRef.current;
+  };
+
+  const handleTpSlCommit = (kind: Kind, price: number) => {
+    if (isExecuted) syncLevel(kind, price, activeSymbol); // before the order, lines are local only
+  };
+
   const handleAccept = async (tradeParams: TradeParams) => {
     if (!isVerified) {
       toast("Upgrade your plan to trade on binance.");
@@ -1366,33 +1446,20 @@ function VibeTradingUIContent() {
     setIsTrading(true);
 
     try {
-      const formData = new FormData();
-      formData.append("email", email);
-      formData.append("symbol", tradeParams.symbol);
-      formData.append("side", tradeParams.side);
-      formData.append("leverage", tradeParams.leverage);
-      formData.append("amount", tradeParams.amount);
-      formData.append("tp", tradeParams.tp);
-      formData.append("sl", tradeParams.sl);
+      const { symbol, side, leverage, amount } = tradeParams;
+      const result = await post("entry/open", { symbol, side, leverage, amount });
 
-      const response = await fetch("https://api.richacle.com/api/execute-trade", {
-        method: "POST",
-        body: formData,
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "Trade execution failed");
-
-      // once filled, the box moves to the real fill price
       const realEntry = Number(result.entryPrice);
+      liveLevelsRef.current = { tp: 0, sl: 0 };
       setIsExecuted(true);
-      setActiveLines((prev) => (prev && realEntry > 0 ? { ...prev, entry: realEntry } : prev));
-      toast(`Order placed ${tradeParams.symbol}`);
+      // only the entry is placed: suggested TP / SL lines are removed, the user drags their own
+      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp: 0, sl: 0 } : prev));
+      toast(`Order placed ${symbol}`);
 
       return realEntry;
     } catch (error) {
       console.error("Trade Error:", error);
       toast.error(error instanceof Error ? error.message : "An unexpected error occurred");
-      setIsExecuted(false);
       return false;
     } finally {
       setIsTrading(false);
@@ -1400,33 +1467,33 @@ function VibeTradingUIContent() {
   };
 
   const handleCloseOrder = async (symbol: string) => {
-    if (isClosing) return;
+    if (closingRef.current) return;
+    closingRef.current = true;
     setIsClosing(true);
 
-    try {
-      const formData = new FormData();
-      formData.append("email", email);
-      formData.append("symbol", symbol);
-
-      const response = await fetch("https://api.richacle.com/api/close-position", {
-        method: "POST",
-        body: formData,
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || "Failed to close position");
-
-      toast(`Position for ${symbol} has been closed.`);
-
-      setIsWidgetActive(false);
-      setActiveLines(null);
-      setChartTpSl(null);
+    const reset = () => {
+      liveLevelsRef.current = { tp: 0, sl: 0 };
+      clearQuickSignal();
       setIsExecuted(false);
       hasClosedRef.current = false;
+    };
+
+    try {
+      const result = await post("entry/close", { symbol });
+      if (result.warning) toast.error(result.warning);
+      toast(`Position for ${symbol} has been closed.`);
+      reset();
     } catch (error) {
-      console.error("Close Error:", error);
-      hasClosedRef.current = false;
-      toast.error(error instanceof Error ? error.message : "Failed to close position");
+      const message = error instanceof Error ? error.message : "Failed to close position";
+      if (message.startsWith("No open position")) {
+        toast(`Position for ${symbol} is already closed.`);
+        reset();
+      } else {
+        // hasClosedRef stays set, so a crossed level does not retry on every price tick
+        toast.error(message);
+      }
     } finally {
+      closingRef.current = false;
       setIsClosing(false);
     }
   };
@@ -1449,6 +1516,7 @@ function VibeTradingUIContent() {
               canClose={isExecuted && !isClosing}
               canAdjustTpSl={canAdjustTpSl}
               onTpSlChange={handleChartTpSlChange}
+              onTpSlCommit={handleTpSlCommit}
               onSymbolChange={(s) => {
                 setCurrentPrice(null);
                 setActiveSymbol(s);
@@ -1465,7 +1533,6 @@ function VibeTradingUIContent() {
             isExecuted={isExecuted}
             isTrading={isTrading}
             isClosing={isClosing}
-            externalTpSl={chartTpSl}
             onSignal={drawQuickSignal}
             onLinesChange={handleLinesChange}
             onClear={clearQuickSignal}
