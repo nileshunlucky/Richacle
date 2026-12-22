@@ -209,7 +209,7 @@ export default function Navbar({ isVerified = false }: NavbarProps) {
         {/* Right side */}
         <div className="relative">
           <div className="flex items-center gap-1 sm:gap-2">
-            <span className="px-2 font-medium tabular-nums sm:px-3 sm:text-base">
+            <span className="px-2 font-medium sm:px-3 ">
               ${" "}
               {new Intl.NumberFormat("en-US", {
                 minimumFractionDigits: 2,

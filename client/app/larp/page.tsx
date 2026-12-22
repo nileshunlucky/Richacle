@@ -1562,7 +1562,7 @@ function FakeNavbar({
         <div className="flex items-center gap-1">
           
 
-          <div className="flex items-center pl-2 text-sm font-medium text-white sm:px-3 sm:text-base">
+          <div className="flex items-center pl-2 font-medium text-white sm:px-3">
             <span className="mr-1">$</span>
             <input
               type="text"

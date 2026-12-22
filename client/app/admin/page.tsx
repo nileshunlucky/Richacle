@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from "react"
 import { Search, X, Loader2, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react"
 
 const API_URL = "https://api.richacle.com/users-full"
+const TRADE_LOG_URL = "https://api.richacle.com/api/trade-log"
 
 interface AdminUser {
   id: string
@@ -13,35 +14,25 @@ interface AdminUser {
   active: boolean
   plan: string
   credits: number
+  created_at: string
+  razorpay_plan_id: string
+  razorpay_subscription_id: string
+  subscription_status: string
   subscription_started_at: string
   signed_up_at: string // used by the calendar
-  history: unknown
-  memory: unknown
-  chats: unknown
   payments: unknown
+  binanceConnected: boolean
 }
-
-type Tab = "chats" | "history" | "memory" | "payments"
-
-const TABS: { key: Tab; label: string }[] = [
-  { key: "chats", label: "Chats" },
-  { key: "history", label: "History" },
-  { key: "memory", label: "Memory" },
-  { key: "payments", label: "Payments" },
-]
 
 /* ---------- helpers ---------- */
 
-// Accepts array, JSON string, object or plain string and returns a list
+// Accepts array, JSON string or object and returns a list
 function toList(value: unknown): unknown[] {
   if (value === null || value === undefined || value === "") return []
   if (Array.isArray(value)) return value
   if (typeof value === "string") {
     try {
-      const parsed = JSON.parse(value)
-      if (Array.isArray(parsed)) return parsed
-      if (parsed && typeof parsed === "object") return [parsed]
-      return [String(parsed)]
+      return toList(JSON.parse(value))
     } catch {
       return [value]
     }
@@ -53,11 +44,7 @@ function formatDate(value: string) {
   if (!value) return "—"
   const d = new Date(value)
   if (isNaN(d.getTime())) return value
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  })
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" })
 }
 
 function formatTime(value: string) {
@@ -68,12 +55,6 @@ function formatTime(value: string) {
     .toLowerCase()
 }
 
-function formatValue(v: unknown): string {
-  if (v === null || v === undefined || v === "") return "—"
-  if (typeof v === "object") return JSON.stringify(v)
-  return String(v)
-}
-
 // Local-date key like "2026-12-02"
 function dayKey(d: Date) {
   const m = String(d.getMonth() + 1).padStart(2, "0")
@@ -81,110 +62,361 @@ function dayKey(d: Date) {
   return `${d.getFullYear()}-${m}-${day}`
 }
 
-/* ---------- small components ---------- */
+/* ---------- payment section ---------- */
 
-function Item({ item }: { item: unknown }) {
-  if (typeof item === "string" || typeof item === "number") {
-    return <p className="whitespace-pre-wrap break-words text-sm">{String(item)}</p>
-  }
+const label = (k: string) => k.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())
 
-  if (item && typeof item === "object") {
-    const obj = item as Record<string, unknown>
-
-    // chat style message: { role, content }
-    if ("content" in obj && ("role" in obj || "sender" in obj)) {
-      return (
-        <div className="text-sm">
-          <span className="font-semibold">{String(obj.role ?? obj.sender)}</span>
-          <p className="mt-0.5 whitespace-pre-wrap break-words text-neutral-300">
-            {formatValue(obj.content)}
-          </p>
-        </div>
-      )
-    }
-
-    return (
-      <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-sm sm:grid-cols-[150px_1fr]">
-        {Object.entries(obj).map(([k, v]) => (
-          <React.Fragment key={k}>
-            <dt className="text-neutral-500">{k}</dt>
-            <dd className="break-words">{formatValue(v)}</dd>
-          </React.Fragment>
-        ))}
-      </dl>
-    )
-  }
-
-  return <p className="text-sm">{formatValue(item)}</p>
-}
-
-function Section({ items }: { items: unknown[] }) {
-  if (items.length === 0) {
-    return <p className="py-4 text-sm text-neutral-400">Nothing here yet.</p>
-  }
+function Fields({ rows }: { rows: [string, unknown][] }) {
   return (
-    <ul className="max-h-96 divide-y divide-neutral-800 overflow-y-auto">
-      {items.map((item, i) => (
-        <li key={i} className="py-3">
-          <Item item={item} />
-        </li>
+    <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+      {rows.map(([k, v]) => (
+        <div key={k} className="min-w-0">
+          <dt className="text-neutral-500">{k}</dt>
+          <dd className="break-words">
+            {v === null || v === undefined || v === ""
+              ? "—"
+              : typeof v === "object"
+              ? JSON.stringify(v)
+              : String(v)}
+          </dd>
+        </div>
       ))}
-    </ul>
+    </dl>
   )
 }
 
-function Detail({ user }: { user: AdminUser }) {
-  const [tab, setTab] = useState<Tab>("chats")
+function Payment({ user }: { user: AdminUser }) {
+  const records = toList(user.payments)
 
-  const profile: [string, string][] = [
-    ["Name", user.name],
-    ["Username", user.username],
-    ["Email", user.email],
-    ["Plan", user.plan],
-    ["Credits", String(user.credits)],
-    ["Status", user.active ? "Active" : "Inactive"],
-    ["Subscription started", formatDate(user.subscription_started_at)],
-    ["User ID", user.id],
+  return (
+    <div className="rounded-lg bg-zinc-900 px-4 py-5 sm:px-6">
+      <h3 className="mb-4 text-sm font-semibold">Payment</h3>
+      <Fields
+        rows={[
+          ["Plan", user.plan],
+          ["Subscription status", user.subscription_status && label(user.subscription_status)],
+          ["Credits", user.credits],
+          ["Subscription started", formatDate(user.subscription_started_at)],
+          ["Signed up", formatDate(user.created_at)],
+          ["Username", user.username],
+          ["Razorpay plan ID", user.razorpay_plan_id],
+          ["Razorpay subscription ID", user.razorpay_subscription_id],
+          ["User ID", user.id],
+        ]}
+      />
+
+      {records.length > 0 && (
+        <ul className="mt-5 max-h-80 divide-y divide-neutral-800 overflow-y-auto border-t border-neutral-800">
+          {records.map((r, i) => (
+            <li key={i} className="py-3">
+              {r && typeof r === "object" ? (
+                <Fields rows={Object.entries(r).map(([k, v]) => [label(k), v])} />
+              ) : (
+                <p className="text-sm">{String(r)}</p>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/* ---------- binance ---------- */
+
+interface Trade {
+  symbol: string
+  side: "BUY" | "SELL"
+  entryPrice: number
+  exitPrice: number
+  qty: number
+  pnl: number
+  roi: number
+  closedAt: number
+}
+
+const signed = (n: number) =>
+  `${n > 0 ? "+" : n < 0 ? "−" : ""}${Math.abs(n).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+
+const tone = (n: number) =>
+  n > 0 ? "text-emerald-400" : n < 0 ? "text-red-400" : "text-neutral-400"
+
+function Binance({ user }: { user: AdminUser }) {
+  return (
+    <div className="rounded-lg bg-zinc-900 px-4 py-5 sm:px-6">
+      <div className="flex items-center justify-between gap-4">
+        <h3 className="text-sm font-semibold">Binance</h3>
+        <span
+          className={`flex items-center gap-2 text-sm ${
+            user.binanceConnected ? "text-zinc-100" : "text-neutral-500"
+          }`}
+        >
+          <span className="h-2 w-2 rounded-full bg-current" />
+          {user.binanceConnected ? "Connected" : "Not connected"}
+        </span>
+      </div>
+      {user.binanceConnected && <Pnl email={user.email} />}
+    </div>
+  )
+}
+
+// Totals for any group of trades. % is PnL over entry value (before leverage).
+function summarize(list: Trade[]) {
+  const pnl = list.reduce((a, t) => a + t.pnl, 0)
+  const cost = list.reduce((a, t) => a + t.entryPrice * t.qty, 0)
+  const wins = list.filter((t) => t.pnl > 0).length
+  return {
+    count: list.length,
+    pnl,
+    pct: cost ? (pnl / cost) * 100 : 0,
+    winRate: list.length ? Math.round((wins / list.length) * 100) : 0,
+  }
+}
+
+const compact = (n: number) =>
+  `${n > 0 ? "+" : n < 0 ? "−" : ""}${new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(Math.abs(n))}`
+
+const cellColor = (n: number) =>
+  n > 0 ? "bg-emerald-500/15" : n < 0 ? "bg-red-500/15" : "bg-zinc-800"
+
+function PnlCalendar({ trades }: { trades: Trade[] }) {
+  const [cursor, setCursor] = useState(() => {
+    const d = new Date(trades[0].closedAt) // newest trade comes first
+    return new Date(d.getFullYear(), d.getMonth(), 1)
+  })
+  const [selected, setSelected] = useState<string | null>(dayKey(new Date(trades[0].closedAt)))
+
+  const year = cursor.getFullYear()
+  const month = cursor.getMonth()
+  const offset = (cursor.getDay() + 6) % 7 // Monday first
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+
+  const byDay = new Map<string, Trade[]>()
+  for (const t of trades) {
+    const key = dayKey(new Date(t.closedAt))
+    byDay.set(key, [...(byDay.get(key) ?? []), t])
+  }
+
+  const cells = Array.from({ length: Math.ceil((offset + daysInMonth) / 7) * 7 }, (_, i) => {
+    const day = i - offset + 1
+    if (day < 1 || day > daysInMonth) return null
+    const key = dayKey(new Date(year, month, day))
+    const list = byDay.get(key) ?? []
+    return { day, key, list, ...summarize(list) }
+  })
+  const weeks = Array.from({ length: cells.length / 7 }, (_, i) => cells.slice(i * 7, i * 7 + 7))
+  const monthly = summarize(cells.flatMap((c) => c?.list ?? []))
+  const greenDays = cells.filter((c) => c && c.pnl > 0).length
+  const redDays = cells.filter((c) => c && c.pnl < 0).length
+  const dayTrades = selected ? byDay.get(selected) ?? [] : []
+
+  function shift(n: number) {
+    setCursor(new Date(year, month + n, 1))
+    setSelected(null)
+  }
+
+  const stats = [
+    ["Monthly PnL", signed(monthly.pnl), tone(monthly.pnl)],
+    ["PnL %", `${signed(monthly.pct)}%`, tone(monthly.pct)],
+    ["Win rate", `${monthly.winRate}%`, ""],
+    ["Closing fills", String(monthly.count), ""],
+    ["Green / red days", `${greenDays} / ${redDays}`, ""],
   ]
 
-  const data = useMemo(
-    () => ({
-      chats: toList(user.chats),
-      history: toList(user.history),
-      memory: toList(user.memory),
-      payments: toList(user.payments),
-    }),
-    [user]
-  )
-
   return (
-    <div className="bg-zinc-900 px-4 py-5 sm:px-6 rounded-lg">
-      <dl className="grid grid-cols-1 gap-x-8 gap-y-2 text-sm sm:grid-cols-2">
-        {profile.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-4 sm:justify-start">
-            <dt className="w-40 shrink-0 text-neutral-500">{k}</dt>
-            <dd className="min-w-0 break-words text-right sm:text-left">{v || "—"}</dd>
+    <div className="mt-5">
+      <div className="flex items-center justify-between">
+        <h4 className="text-lg font-semibold">
+          {cursor.toLocaleDateString("en-GB", { month: "long", year: "numeric" })}
+        </h4>
+        <div className="flex gap-1 text-neutral-400">
+          <button onClick={() => shift(-1)} aria-label="Previous month" className="rounded-md p-2 hover:bg-neutral-800 hover:text-white">
+            <ChevronLeft size={18} />
+          </button>
+          <button onClick={() => shift(1)} aria-label="Next month" className="rounded-md p-2 hover:bg-neutral-800 hover:text-white">
+            <ChevronRight size={18} />
+          </button>
+        </div>
+      </div>
+
+      <dl className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+        {stats.map(([k, v, color]) => (
+          <div key={k} className="rounded-md bg-zinc-950 px-3 py-2">
+            <dt className="text-xs text-neutral-500">{k}</dt>
+            <dd className={`text-lg font-semibold tabular-nums ${color}`}>{v}</dd>
           </div>
         ))}
       </dl>
 
-      <div className="mt-6 flex gap-5 overflow-x-auto">
-        {TABS.map((t) => (
+      <div className="mt-4 grid grid-cols-8 gap-1 text-center text-xs text-neutral-500 sm:gap-1.5">
+        {[...WEEKDAYS, "Week"].map((d) => (
+          <span key={d} className="pb-1">{d}</span>
+        ))}
+
+        {weeks.map((week, w) => {
+          const total = summarize(week.flatMap((c) => c?.list ?? []))
+          return (
+            <React.Fragment key={w}>
+              {week.map((c, i) =>
+                !c ? (
+                  <span key={i} />
+                ) : (
+                  <button
+                    key={c.key}
+                    onClick={() => setSelected(c.key)}
+                    aria-pressed={selected === c.key}
+                    aria-label={`${c.key}: ${c.count ? signed(c.pnl) + " USDT" : "no trades"}`}
+                    className={`flex min-h-16 min-w-0 flex-col rounded-md p-1 sm:min-h-24 sm:p-2 ${
+                      c.count ? cellColor(c.pnl) : "bg-zinc-950"
+                    } ${selected === c.key ? "ring-1 ring-white" : "hover:brightness-125"}`}
+                  >
+                    <span className="self-end text-[10px] leading-none sm:text-xs">{c.day}</span>
+                    {c.count > 0 && (
+                      <span className="flex flex-1 flex-col items-center justify-center tabular-nums">
+                        <span className={`text-[11px] font-semibold sm:text-base ${tone(c.pnl)}`}>{compact(c.pnl)}</span>
+                        <span className="hidden text-neutral-400 sm:block">{signed(c.pct)}%</span>
+                        <span className="hidden text-[11px] lg:block">
+                          {c.count} {c.count === 1 ? "fill" : "fills"}, {c.winRate}% won
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                )
+              )}
+              <div className="flex min-w-0 flex-col items-center justify-center rounded-md border border-neutral-800 p-1 tabular-nums">
+                <span className={`text-[11px] font-semibold sm:text-base ${tone(total.pnl)}`}>
+                  {total.count ? compact(total.pnl) : "—"}
+                </span>
+                {total.count > 0 && (
+                  <span className="hidden sm:block">
+                    {signed(total.pct)}%<br />
+                    {total.winRate}% won
+                  </span>
+                )}
+              </div>
+            </React.Fragment>
+          )
+        })}
+      </div>
+
+      {selected && (
+        <div className="mt-5 border-t border-neutral-800 pt-4">
+          <p className="text-sm font-semibold">
+            {new Date(selected + "T00:00:00").toLocaleDateString("en-GB", {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+            })}
+          </p>
+          {dayTrades.length === 0 ? (
+            <p className="py-3 text-sm text-neutral-400">No closed trades on this day.</p>
+          ) : (
+            <ul className="mt-1 max-h-72 divide-y divide-neutral-800 overflow-y-auto">
+              {dayTrades.map((t, i) => (
+                <li key={i} className="flex justify-between gap-4 py-2.5 text-sm tabular-nums">
+                  <div>
+                    <p className="font-semibold">
+                      {t.symbol} <span className="font-normal text-neutral-500">{t.side === "BUY" ? "Long" : "Short"}</span>
+                    </p>
+                    <p className="text-neutral-500">
+                      {t.qty} at {t.entryPrice.toLocaleString("en-US")} to {t.exitPrice.toLocaleString("en-US")},{" "}
+                      {formatTime(new Date(t.closedAt).toISOString())}
+                    </p>
+                  </div>
+                  <div className={`text-right ${tone(t.pnl)}`}>
+                    <p className="font-semibold">{signed(t.pnl)}</p>
+                    <p>{signed(t.roi)}%</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Pnl({ email }: { email: string }) {
+  const [trades, setTrades] = useState<Trade[] | null>(null)
+  const [error, setError] = useState("")
+  const [symbol, setSymbol] = useState("All")
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setTrades(null)
+    setError("")
+    const body = new FormData()
+    body.append("email", email)
+
+    fetch(TRADE_LOG_URL, { method: "POST", body, signal: controller.signal })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null)
+        if (!res.ok || json?.status !== "success") {
+          throw new Error(
+            typeof json?.detail === "string" ? json.detail : `Request failed (${res.status})`
+          )
+        }
+        setTrades(json.trades)
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message)
+      })
+
+    return () => controller.abort()
+  }, [email, attempt])
+
+  if (error) {
+    return (
+      <p className="mt-4 break-words text-sm text-red-400">
+        Could not load trades: {error}{" "}
+        <button onClick={() => setAttempt((n) => n + 1)} className="underline underline-offset-4">
+          Try again
+        </button>
+      </p>
+    )
+  }
+
+  if (!trades) {
+    return (
+      <div className="flex justify-center py-8 text-neutral-400">
+        <Loader2 className="animate-spin" size={20} />
+      </div>
+    )
+  }
+
+  if (trades.length === 0) {
+    return <p className="mt-4 text-sm text-neutral-400">No closed BTC, ETH or SOL trades found.</p>
+  }
+
+  const shown = symbol === "All" ? trades : trades.filter((t) => t.symbol === symbol)
+
+  return (
+    <div className="mt-4">
+      <div className="flex gap-4 text-sm">
+        {["All", ...Array.from(new Set(trades.map((t) => t.symbol)))].map((s) => (
           <button
-            key={t.key}
-            onClick={() => setTab(t.key)}
-            className={`-mb-px whitespace-nowrap border-b-2 pb-2 text-sm cursor-pointer ${
-              tab === t.key
-                ? "border-white font-semibold text-white"
-                : "border-transparent text-neutral-500 hover:text-white"
-            }`}
+            key={s}
+            onClick={() => setSymbol(s)}
+            className={symbol === s ? "font-semibold" : "text-neutral-500 hover:text-white"}
           >
-            {t.label} ({data[t.key].length})
+            {s.replace("USDT", "")}
           </button>
         ))}
       </div>
-
-      <Section items={data[tab]} />
+      {trades.length === 30 && (
+        <p className="mt-2 text-sm text-neutral-500">
+          Showing the latest 30 closing fills only, so older days and totals may be incomplete.
+        </p>
+      )}
+      <PnlCalendar key={symbol} trades={shown} />
     </div>
   )
 }
@@ -387,21 +619,26 @@ export default function AdminPage() {
       const raw = await res.json()
 
       const mapped: AdminUser[] = raw.map((u: any, i: number) => ({
-        id: String(u.id ?? i),
+        id: String(u.id ?? u._id ?? i),
         name: u.name || "Unknown",
         username: u.username || "",
         email: u.email || "",
         active: Boolean(u.active),
         plan: u.plan || "free",
         credits: Number(u.credits ?? 0),
+        created_at: u.created_at || u.createdAt || "",
+        razorpay_plan_id: u.razorpay_plan_id || "",
+        razorpay_subscription_id: u.razorpay_subscription_id || "",
+        subscription_status: u.subscription_status || "",
         subscription_started_at: u.subscription_started_at || "",
         // Prefers a real signup field if your API has one, else falls back
         signed_up_at:
           u.created_at || u.createdAt || u.signup_at || u.signed_up_at || u.subscription_started_at || "",
-        history: u.history,
-        memory: u.memory,
-        chats: u.chats,
         payments: u.payments,
+        // Keep only the yes/no flag. The keys are never stored in page state.
+        binanceConnected: Boolean(
+          u.binance_connected ?? (u.binance?.apiKey && u.binance?.apiSecret)
+        ),
       }))
 
       setUsers(mapped)
@@ -450,7 +687,7 @@ export default function AdminPage() {
           <button
             onClick={load}
             disabled={loading}
-            className="flex items-center gap-2 rounded-md  px-3 py-2 text-sm hover:bg-neutral-900 disabled:opacity-50"
+            className="flex items-center gap-2 rounded-md px-3 py-2 text-sm hover:bg-neutral-900 disabled:opacity-50"
           >
             Refresh
           </button>
@@ -492,7 +729,7 @@ export default function AdminPage() {
           <>
             {/* Search + filter */}
             <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center">
-              <div className="flex flex-1 items-center gap-2 rounded-md  px-3 py-2 focus-within:border-none bg-zinc-950">
+              <div className="flex flex-1 items-center gap-2 rounded-md bg-zinc-950 px-3 py-2">
                 <Search size={16} className="text-neutral-400" />
                 <input
                   type="text"
@@ -514,7 +751,7 @@ export default function AdminPage() {
                     key={f}
                     onClick={() => setFilter(f)}
                     className={`capitalize ${
-                      filter === f ? "font-semibold " : "text-neutral-500 hover:text-white"
+                      filter === f ? "font-semibold" : "text-neutral-500 hover:text-white"
                     }`}
                   >
                     {f}
@@ -524,7 +761,7 @@ export default function AdminPage() {
             </div>
 
             {/* Table */}
-            <div className="mt-6 ">
+            <div className="mt-6">
               {/* Column labels, desktop only */}
               <div className="hidden grid-cols-[1.4fr_1.6fr_0.7fr_0.7fr_0.7fr_1fr_24px] gap-3 px-4 py-2 text-xs text-neutral-500 md:grid">
                 <span>Name</span>
@@ -550,7 +787,7 @@ export default function AdminPage() {
               ) : visible.length === 0 ? (
                 <div className="py-20 text-center text-sm text-neutral-500">No users found.</div>
               ) : (
-                <ul className=" ">
+                <ul>
                   {visible.map((u) => {
                     const open = openId === u.id
                     return (
@@ -588,7 +825,12 @@ export default function AdminPage() {
                           />
                         </button>
 
-                        {open && <Detail user={u} />}
+                        {open && (
+                          <div className="space-y-3 pb-3">
+                            <Payment user={u} />
+                            <Binance user={u} />
+                          </div>
+                        )}
                       </li>
                     )
                   })}

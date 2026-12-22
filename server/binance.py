@@ -249,7 +249,7 @@ def get_trade_log(email: str = Form(...)):
 
         return {
             "status": "success",
-            "trades": all_trades[:30],
+            "trades": all_trades,
         }
 
     except HTTPException:
