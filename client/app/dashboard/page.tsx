@@ -265,6 +265,9 @@ interface TradeBox {
 
 const FONT = '600 11px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
 
+// Binance USDⓈ-M, regular user taker rate (0.05%). With BNB discount: 0.00045
+const TAKER_FEE = 0.0005;
+
 const fmtP = (p: number) => {
   const a = Math.abs(p);
   const d = a >= 100 ? 2 : a >= 10 ? 3 : a >= 1 ? 4 : a >= 0.1 ? 5 : a >= 0.01 ? 6 : 7;
@@ -1177,7 +1180,13 @@ const AdvancedChart = memo(function AdvancedChart({
     const valid = (v: number) => Number.isFinite(v) && v > 0;
     const tp = valid(tradeLines.tp) ? tradeLines.tp : 0; // 0 = not set
     const sl = valid(tradeLines.sl) ? tradeLines.sl : 0;
-    const pnlAt = (target: number) => amount * leverage * (isBuy ? (target - entry) / entry : (entry - target) / entry);
+    // net PnL = price PnL - entry fee - exit fee
+const pnlAt = (target: number) => {
+  const qty = (amount * leverage) / entry;
+  const gross = qty * (isBuy ? target - entry : entry - target);
+  const fees = qty * (entry + target) * TAKER_FEE; // each side charged on its own notional
+  return gross - fees;
+};
 
     const secs = INTERVAL_SECS[interval] || 30;
     const t0 = tradeOpenTimeRef.current ?? currentChartTimeRef.current;
@@ -1438,33 +1447,40 @@ function VibeTradingUIContent() {
   };
 
   const handleAccept = async (tradeParams: TradeParams) => {
-    if (!isVerified) {
-      toast("Upgrade your plan to trade on binance.");
-      redirectToUpgrade();
-      return false;
-    }
-    setIsTrading(true);
+  if (!isVerified) {
+    toast("Upgrade your plan to trade on binance.");
+    redirectToUpgrade();
+    return false;
+  }
+  setIsTrading(true);
 
-    try {
-      const { symbol, side, leverage, amount } = tradeParams;
-      const result = await post("entry/open", { symbol, side, leverage, amount });
+  // remember the suggested levels before placing the entry
+  const tp = activeLines?.tp ?? 0;
+  const sl = activeLines?.sl ?? 0;
 
-      const realEntry = Number(result.entryPrice);
-      liveLevelsRef.current = { tp: 0, sl: 0 };
-      setIsExecuted(true);
-      // only the entry is placed: suggested TP / SL lines are removed, the user drags their own
-      setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp: 0, sl: 0 } : prev));
-      toast(`Order placed ${symbol}`);
+  try {
+    const { symbol, side, leverage, amount } = tradeParams;
+    const result = await post("entry/open", { symbol, side, leverage, amount });
 
-      return realEntry;
-    } catch (error) {
-      console.error("Trade Error:", error);
-      toast.error(error instanceof Error ? error.message : "An unexpected error occurred");
-      return false;
-    } finally {
-      setIsTrading(false);
-    }
-  };
+    const realEntry = Number(result.entryPrice);
+    liveLevelsRef.current = { tp: 0, sl: 0 };
+    setIsExecuted(true);
+    setActiveLines((prev) => (prev ? { ...prev, entry: realEntry || prev.entry, tp, sl } : prev));
+    toast(`Order placed ${symbol}`);
+
+    // place the real orders on Binance: SL first, for protection
+    if (sl > 0) await syncLevel("sl", sl, symbol);
+    if (tp > 0) await syncLevel("tp", tp, symbol);
+
+    return realEntry;
+  } catch (error) {
+    console.error("Trade Error:", error);
+    toast.error(error instanceof Error ? error.message : "An unexpected error occurred");
+    return false;
+  } finally {
+    setIsTrading(false);
+  }
+};
 
   const handleCloseOrder = async (symbol: string) => {
     if (closingRef.current) return;
